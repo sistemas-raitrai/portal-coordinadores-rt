@@ -43,7 +43,10 @@ export function mostrarHoteles({ api, destino, panel, vigente }) {
       const conflictos = new Set(datos.conflictos);
       for (const hotel of datos.hoteles) {
         const tarjeta = elemento('article');
-        tarjeta.append(elemento('h3', hotel.nombre));
+        tarjeta.className = 'cg-hotel';
+        const hotelDetalle = elemento('details');
+        hotelDetalle.append(elemento('summary', hotel.nombre));
+        tarjeta.append(hotelDetalle);
         const confirmadas = hotel.estadias.filter(fila => !conflictos.has(fila.grupoId));
         const grupos = new Set(confirmadas.map(fila => fila.grupoId));
         const coord = new Set(confirmadas.flatMap(fila => fila.coordinadores.map(c => c.id)));
@@ -87,7 +90,7 @@ export function mostrarHoteles({ api, destino, panel, vigente }) {
             }
           });
           bloque.append(cargarDetalle, resultado);
-          tarjeta.append(bloque);
+          hotelDetalle.append(bloque);
         }
         detalle.append(tarjeta);
       }
@@ -111,7 +114,9 @@ export function mostrarComidas({ api, destino, grupoId, panel, vigente }) {
   if (!grupoId) return;
   const fecha = fechaOperacion();
   const detalle = elemento('div');
-  panel.append(etiqueta('Fecha de servicio', fecha), detalle);
+  const estadoCopia = elemento('p');
+  estadoCopia.setAttribute('role', 'status');
+  panel.append(etiqueta('Fecha de servicio', fecha), detalle, estadoCopia);
   let consulta = 0;
   async function cargar() {
     const numero = ++consulta;
@@ -139,12 +144,100 @@ export function mostrarComidas({ api, destino, grupoId, panel, vigente }) {
         ].filter(Boolean).join(' · ')));
       }
       detalle.append(lista);
+      if (datos.comidas.length) detalle.append(boton('Copiar planificación del grupo', async () => {
+        const lineas = [`Comidas especiales · ${fecha.value.split('-').reverse().join('/')}`,
+          ...datos.comidas.map(comida => [comida.hora, comida.tipo, comida.lugar || 'Lugar por confirmar',
+            `${datos.personas.length} comidas previstas`, comida.asistentesPorConfirmar ? 'asistencia por confirmar' : '']
+            .filter(Boolean).join(' · '))];
+        try {
+          await navigator.clipboard.writeText(lineas.join('\n'));
+          estadoCopia.textContent = 'Planificación copiada.';
+        } catch {
+          estadoCopia.textContent = 'No se pudo copiar la planificación.';
+        }
+      }));
     } catch (error) {
       if (vigente() && numero === consulta) detalle.textContent = error.message;
     }
   }
   fecha.addEventListener('change', cargar);
   void cargar();
+}
+
+export function mostrarComidasDestino({ api, destino, panel, vigente }) {
+  const fecha = fechaOperacion();
+  const resumen = elemento('div');
+  const porGrupo = elemento('div');
+  const grupo = elemento('select');
+  const estado = elemento('p');
+  estado.setAttribute('role', 'status');
+  panel.replaceChildren(etiqueta('Fecha de servicio', fecha), resumen, estado);
+  let solicitud = 0;
+  let seleccion = 0;
+  async function cargar() {
+    const actual = ++solicitud;
+    resumen.textContent = 'Cargando comidas…';
+    estado.textContent = '';
+    try {
+      const dia = fecha.value;
+      const { filas } = await api('generalComidas', { destino, fecha: dia });
+      if (!vigente() || actual !== solicitud) return;
+      const lugares = new Map();
+      for (const fila of filas) {
+        const nombre = String(fila.lugar || '').trim() || 'Lugar por confirmar';
+        const clave = nombre.toLowerCase();
+        if (!lugares.has(clave)) lugares.set(clave, { nombre, servicios: new Map() });
+        const { servicios } = lugares.get(clave);
+        if (!servicios.has(fila.tipo)) servicios.set(fila.tipo, []);
+        servicios.get(fila.tipo).push(fila);
+      }
+      resumen.textContent = lugares.size ? '' : 'Sin servicios de comidas especiales para esta fecha.';
+      for (const { nombre, servicios } of lugares.values()) {
+        const tarjeta = elemento('article');
+        tarjeta.append(elemento('h3', nombre));
+        const lineas = [`Comidas especiales · ${dia.split('-').reverse().join('/')} · ${nombre}`];
+        for (const [tipo, serviciosDelTipo] of servicios) {
+          const total = serviciosDelTipo.reduce((suma, fila) => suma + fila.cantidad, 0);
+          const titulo = `${tipo} · ${total} comidas previstas`;
+          const lista = elemento('ul');
+          lineas.push(titulo);
+          for (const fila of serviciosDelTipo.sort((a, b) => a.hora.localeCompare(b.hora))) {
+            const texto = [fila.hora, fila.grupo, fila.fechaInicio && 'Inicio '+fila.fechaInicio.split('-').reverse().join('/'), `${fila.cantidad} comidas`,
+              fila.asistentesPorConfirmar ? 'asistencia por confirmar' : ''].filter(Boolean).join(' · ');
+            lista.append(elemento('li', texto));
+            lineas.push(texto);
+          }
+          tarjeta.append(elemento('h4', titulo), lista);
+        }
+        tarjeta.append(boton('Copiar planificación del proveedor', async () => {
+          try {
+            await navigator.clipboard.writeText(lineas.join('\n'));
+            estado.textContent = 'Planificación copiada.';
+          } catch {
+            estado.textContent = 'No se pudo copiar la planificación.';
+          }
+        }));
+        resumen.append(tarjeta);
+      }
+    } catch (error) {
+      if (vigente() && actual === solicitud) resumen.textContent = error.message;
+    }
+  }
+  fecha.addEventListener('change', cargar);
+  void cargar();
+  api('generalGrupos', { destino }).then(({ grupos }) => {
+    if (!vigente()) return;
+    grupo.append(new Option('Selecciona un grupo', ''));
+    for (const item of grupos) grupo.append(new Option(`${item.fechaInicio ? 'Inicio ' + item.fechaInicio.split('-').reverse().join('/') : 'Sin fecha de inicio'} · ${item.nombre}`, item.id));
+    const detalle = elemento('details');
+    detalle.append(elemento('summary', 'Consultar dietas por grupo'), etiqueta('Grupo', grupo), porGrupo);
+    panel.append(detalle);
+  }).catch(error => { if (vigente()) estado.textContent = error.message; });
+  grupo.addEventListener('change', () => {
+    const actual = ++seleccion;
+    mostrarComidas({ api, destino, grupoId: grupo.value, panel: porGrupo,
+      vigente: () => vigente() && actual === seleccion });
+  });
 }
 
 function leerBase64(archivo) {
@@ -287,7 +380,7 @@ export async function mostrarDocumentos({ api, destino, panel, vigente }) {
   }
 }
 
-export async function mostrarRenuncia({ api, destino, grupoId, panel, vigente }) {
+export async function mostrarRenuncia({ api, destino, grupoId, grupoNombre, panel, vigente }) {
   panel.replaceChildren();
   if (!grupoId) return;
   panel.textContent = 'Cargando actividades y adultos de la nómina…';
@@ -310,9 +403,10 @@ export async function mostrarRenuncia({ api, destino, grupoId, panel, vigente })
     estado.setAttribute('role', 'status');
     const enlace = elemento('a', 'Abrir enlace de firma');
     enlace.hidden = true;
-    const copiar = boton('Copiar enlace', async () => {
+    let textoCompartir = '';
+    const copiar = boton('Copiar mensaje y enlace', async () => {
       try {
-        await navigator.clipboard.writeText(enlace.href);
+        await navigator.clipboard.writeText(textoCompartir);
         estado.textContent = 'Enlace copiado.';
       } catch {
         estado.textContent = 'Abre el enlace y copia su dirección.';
@@ -321,20 +415,32 @@ export async function mostrarRenuncia({ api, destino, grupoId, panel, vigente })
     copiar.hidden = true;
 
     async function guardar(prueba) {
+      const seleccion = actividades.find(item => item.id === actividad.value);
+      const destinatario = correo.value.trim();
+      if (!actividad.value || !adulto.value || !motivo.value.trim()) {
+        estado.textContent = 'Selecciona la actividad y el adulto, y escribe el motivo.';
+        return;
+      }
+      if (prueba && (!destinatario || !correo.checkValidity())) {
+        estado.textContent = 'Ingresa un correo válido para la prueba.';
+        return;
+      }
       pruebaBtn.disabled = emitirBtn.disabled = true;
       estado.textContent = 'Guardando…';
       try {
         const datos = await api(prueba ? 'generalRenunciaPrueba' : 'generalRenunciaCrear', {
           destino, grupoId, adultoId: adulto.value, actividadId: actividad.value,
-          motivo: motivo.value, correoPrueba: correo.value, id: crypto.randomUUID()
+          motivo: motivo.value, correoPrueba: destinatario, id: crypto.randomUUID()
         });
         if (!vigente()) return;
         if (prueba) {
-          estado.textContent = 'Correo de prueba en cola. Revisa la casilla ingresada.';
+          estado.textContent = 'Prueba pendiente de envío a ' + destinatario + '.';
         } else {
           const url = new URL('./firma-renuncia-actividad.html', location.href);
           url.hash = new URLSearchParams({ id: datos.id, token: datos.token });
           enlace.href = url.href;
+          const fecha = String(seleccion.fecha || '').split('-').reverse().join('/');
+          textoCompartir = `${grupoNombre || grupoId} solicita dejar constancia de la renuncia a ${seleccion.nombre}, programada para el ${fecha}. Firma aquí: ${url.href}`;
           enlace.hidden = copiar.hidden = false;
           estado.textContent = 'Constancia pendiente de firma. Comparte el enlace con el adulto seleccionado.';
         }
@@ -348,11 +454,13 @@ export async function mostrarRenuncia({ api, destino, grupoId, panel, vigente })
 
     const pruebaBtn = boton('Enviar prueba', () => guardar(true));
     const emitirBtn = boton('Generar enlace de firma', () => guardar(false));
-    panel.replaceChildren(
-      etiqueta('Actividad', actividad), etiqueta('Adulto acompañante', adulto),
-      etiqueta('Motivo', motivo), etiqueta('Correo de prueba', correo),
-      pruebaBtn, emitirBtn, estado, enlace, copiar
-    );
+    const prueba = elemento('details');
+    prueba.append(elemento('summary', 'Enviar correo de prueba'), etiqueta('Correo de prueba', correo), pruebaBtn);
+    const formulario = elemento('div');
+    formulario.className = 'cg-renuncia';
+    formulario.append(etiqueta('Actividad', actividad), etiqueta('Adulto acompañante', adulto),
+      etiqueta('Motivo', motivo), emitirBtn, prueba, estado, enlace, copiar);
+    panel.replaceChildren(formulario);
   } catch (error) {
     if (vigente()) panel.textContent = error.message;
   }
