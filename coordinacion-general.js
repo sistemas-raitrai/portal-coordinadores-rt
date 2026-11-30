@@ -6,13 +6,14 @@ import {
   collection, doc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, where
 } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-firestore.js';
 
-import { mostrarHoteles, mostrarComidas, mostrarDocumentos, mostrarRenuncia } from './coordinacion-general-consultas.js';
+import { mostrarHoteles, mostrarComidas, mostrarComidasDestino, mostrarDocumentos, mostrarRenuncia } from './coordinacion-general-consultas.js';
 
 const API = 'https://southamerica-west1-sist-op-rt.cloudfunctions.net/controlCoordinadoresApi';
 const $ = id => document.getElementById(id);
 const labels = {
   itinerario: 'Itinerarios',
-  hoy: 'Hoy',
+  hoy: 'Agenda por fecha',
+  bitacora: 'Bitácora',
   nomina: 'Nóminas',
   hoteles: 'Hoteles',
   comidas: 'Comidas especiales',
@@ -604,7 +605,11 @@ async function openModule() {
     mostrarHoy(request, destination().id);
     return;
   }
-  const vistas = { hoteles: mostrarHoteles, documentos: mostrarDocumentos, caja: mostrarCaja };
+  if (section === 'bitacora') {
+    mostrarBitacora(request, destination().id);
+    return;
+  }
+  const vistas = { comidas: mostrarComidasDestino, hoteles: mostrarHoteles, documentos: mostrarDocumentos, caja: mostrarCaja };
   if (vistas[section]) {
     void vistas[section]({ api, destino: destination().id, panel: $('resultado'), vigente: () => request === generation });
     return;
@@ -621,9 +626,7 @@ async function openModule() {
     $('grupo').append(new Option('Selecciona un grupo', ''));
     for (const group of grupos) {
       const inicio = group.fechaInicio?.split('-').reverse().join('/');
-      const nombre = section === 'itinerario'
-        ? `${inicio ? 'Inicio ' + inicio : 'Sin fecha de inicio'} · ${group.nombre}`
-        : group.nombre;
+      const nombre = `${inicio ? 'Inicio ' + inicio : 'Sin fecha de inicio'} · ${group.nombre}`;
       $('grupo').append(new Option(nombre, group.id));
     }
     $('grupo').hidden = $('label-grupo').hidden = false;
@@ -640,9 +643,18 @@ async function loadItinerary() {
   if (!group) return;
   result.textContent = 'Cargando itinerario…';
   try {
-    const { dias } = await api('generalItinerario', { destino: destination().id, grupoId: group });
+    const { dias, grupo } = await api('generalItinerario', { destino: destination().id, grupoId: group });
     if (request !== generation) return;
     result.textContent = dias.length ? '' : 'Este grupo aún no tiene itinerario cargado.';
+    if (grupo) {
+      const datos = document.createElement('p');
+      datos.textContent = [
+        grupo.fechaInicio && 'Inicio ' + dmy(grupo.fechaInicio),
+        grupo.pax != null && grupo.pax + ' pax de grupo',
+        grupo.coordinadores?.join(' / ')
+      ].filter(Boolean).join(' · ');
+      result.prepend(datos);
+    }
     for (const day of dias) {
       const card = document.createElement('article');
       const title = document.createElement('h3');
@@ -995,68 +1007,174 @@ function guardarGrabacionNfc(lote, ref, codigo, url, usuario) {
     });
   });
 }
-function mostrarHoy(vista, destino) {
-  const resultado = $('resultado');
-  const controles = document.createElement('div');
-  const fecha = document.createElement('input');
-  fecha.type = 'date';
-  fecha.setAttribute('aria-label', 'Fecha de operación');
-  const hoy = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Santiago' }).format(new Date());
-  fecha.value = hoy;
+function controlAgenda(tipo, titulo, valor = '') {
+  const etiqueta = document.createElement('label');
+  const campo = document.createElement('input');
+  campo.type = tipo;
+  campo.value = valor;
+  campo.style.cssText = 'display:block;width:100%;min-height:44px;font:inherit';
+  etiqueta.append(titulo,campo);
+  return {etiqueta,campo};
+}
+
+function hoyChileAgenda() {
+  return new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Santiago'}).format(new Date());
+}
+
+function mostrarHoy(vista,destino) {
+  const inicio = controlAgenda('date','Fecha',hoyChileAgenda());
+  const fin = controlAgenda('date','Hasta (opcional)');
+  const actividad = controlAgenda('search','Actividad (opcional)');
   const lista = document.createElement('div');
-  let consulta = 0;
+  const form = document.createElement('form');
+  const navegar = document.createElement('nav');
+  const buscar = document.createElement('button');
+  buscar.textContent = 'Consultar agenda';
+  let solicitud = 0;
 
   async function consultar() {
-    const numero = ++consulta;
-    if (!fecha.value) {
-      lista.textContent = 'Selecciona una fecha.';
-      return;
-    }
-    lista.textContent = 'Cargando operación…';
+    if (!inicio.campo.value || !form.reportValidity()) return;
+    const actual = ++solicitud;
+    lista.textContent = 'Cargando agenda…';
     try {
-      const datos = await api('generalHoy', { destino, fecha: fecha.value });
-      if (vista !== generation || numero !== consulta) return;
-      lista.textContent = datos.grupos.length ? '' : 'No hay actividades para este destino en la fecha seleccionada.';
-      if (datos.actividadesSinTramo) {
-        const aviso = document.createElement('p');
-        aviso.textContent = `${datos.actividadesSinTramo} actividades de grupos mixtos tienen tramo por confirmar. Puedes consultarlas en Itinerarios.`;
-        lista.append(aviso);
+      const {grupos,actividadesSinTramo} = await api('generalHoy',{
+        destino,fecha:inicio.campo.value,fechaHasta:fin.campo.value,actividad:actividad.campo.value
+      });
+      if (vista !== generation || solicitud !== actual) return;
+      const bloques = new Map();
+      const claveNombre = v => v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+      for (const grupo of grupos) for (const item of grupo.actividades) {
+        const dia = item.fecha || inicio.campo.value;
+        const hora = item.hora ? item.hora.padStart(5,'0') : 'Sin hora';
+        const clave = JSON.stringify([dia,hora,claveNombre(item.nombre)]);
+        if (!bloques.has(clave)) bloques.set(clave,{dia,hora,nombre:item.nombre,grupos:new Map()});
+        const filas = bloques.get(clave).grupos;
+        if (!filas.has(grupo.id)) filas.set(grupo.id,{grupo,item,lugares:new Set()});
+        if (item.lugar) filas.get(grupo.id).lugares.add(item.lugar);
       }
-      for (const grupo of datos.grupos) {
-        const tarjeta = document.createElement('article');
-        const titulo = document.createElement('h3');
-        titulo.textContent = grupo.nombre;
-        const detalle = document.createElement('ul');
-        for (const actividad of grupo.actividades) {
-          const item = document.createElement('li');
-          item.textContent = [actividad.hora, actividad.nombre, actividad.ciudad].filter(Boolean).join(' · ');
-          detalle.append(item);
+      lista.textContent = bloques.size ? '' : 'No hay actividades en esta consulta.';
+      let diaAnterior = '';
+      const orden = [...bloques.values()].sort((a,b)=>a.dia.localeCompare(b.dia) ||
+        a.hora.localeCompare(b.hora) || a.nombre.localeCompare(b.nombre,'es'));
+      for (const bloque of orden) {
+        if (diaAnterior !== bloque.dia) {
+          const fecha = document.createElement('h3');
+          fecha.textContent = dmy(bloque.dia);
+          lista.append(fecha);
+          diaAnterior = bloque.dia;
         }
-        tarjeta.append(titulo, detalle);
+        const filas = [...bloque.grupos.values()];
+        const sumar = campo => filas.reduce((s,x)=>s+(x.item[campo] ?? 0),0);
+        const registrados = campo => filas.filter(x=>x.item[campo] != null).length;
+        const tituloPax = (campo,etiqueta) => registrados(campo)
+          ? `${sumar(campo)} ${etiqueta}${registrados(campo) < filas.length ? ' (parcial)' : ''}` : '';
+        const tarjeta = document.createElement('article');
+        const titulo = document.createElement('h4');
+        titulo.textContent = [bloque.hora,bloque.nombre,`${filas.length} grupos`,
+          tituloPax('pax','pax programados'),tituloPax('paxReal','pax reales')].filter(Boolean).join(' · ');
+        const detalle = document.createElement('ul');
+        for (const {grupo,item,lugares} of filas.sort((a,b)=>a.grupo.nombre.localeCompare(b.grupo.nombre,'es'))) {
+          const li = document.createElement('li');
+          li.textContent = [grupo.nombre,item.pax != null ? item.pax + ' pax programados' : 'Pax sin informar',
+            item.paxReal != null && item.paxReal + ' pax reales',
+            grupo.coordinadores?.join(' / ') || 'Coordinador sin informar',[...lugares].join(' / ')].filter(Boolean).join(' · ');
+          detalle.append(li);
+        }
+        tarjeta.append(titulo,detalle);
         lista.append(tarjeta);
       }
+      if (actividadesSinTramo) {
+        const aviso = document.createElement('p');
+        aviso.textContent = `${actividadesSinTramo} actividades tienen tramo por confirmar. Puedes consultarlas en Itinerarios.`;
+        lista.append(aviso);
+      }
     } catch (error) {
-      if (vista === generation && numero === consulta) lista.textContent = error.message;
+      if (vista === generation && solicitud === actual) lista.textContent = error.message;
     }
   }
-
-  for (const [texto, pasos] of [['Anterior', -1], ['Hoy', 0], ['Siguiente', 1]]) {
+  for (const [texto,pasos] of [['Anterior',-1],['Hoy',0],['Siguiente',1]]) {
     const boton = document.createElement('button');
     boton.type = 'button';
     boton.textContent = texto;
-    boton.addEventListener('click', () => {
-      fecha.value ||= hoy;
-      if (pasos) fecha.stepUp(pasos);
-      else fecha.value = hoy;
+    boton.onclick = () => {
+      inicio.campo.value ||= hoyChileAgenda();
+      if (pasos) inicio.campo.stepUp(pasos);
+      else inicio.campo.value = hoyChileAgenda();
+      fin.campo.value = '';
       void consultar();
-    });
-    controles.append(boton);
+    };
+    navegar.append(boton);
   }
-  controles.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:.75rem 0';
-  fecha.style.cssText = 'width:100%;min-height:48px;font:inherit';
-  fecha.addEventListener('change', consultar);
-  resultado.replaceChildren(fecha, controles, lista);
+  navegar.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:.75rem 0';
+  inicio.campo.required = true;
+  form.append(inicio.etiqueta,navegar,fin.etiqueta,actividad.etiqueta,buscar);
+  form.addEventListener('submit',e=>{e.preventDefault();void consultar();});
+  $('resultado').replaceChildren(form,lista);
   void consultar();
+}
+
+function mostrarBitacora(vista,destino) {
+  const inicio = controlAgenda('date','Fecha',hoyChileAgenda());
+  const fin = controlAgenda('date','Hasta (opcional)');
+  const autor = controlAgenda('search','Correo del autor (opcional)');
+  const actividad = controlAgenda('search','Actividad (opcional)');
+  const grupo = document.createElement('select');
+  grupo.append(new Option('Todos los grupos',''));
+  const etiquetaGrupo = document.createElement('label');
+  etiquetaGrupo.append('Grupo',grupo);
+  const form = document.createElement('form');
+  const buscar = document.createElement('button');
+  buscar.textContent = 'Buscar';
+  const mas = document.createElement('button');
+  mas.textContent = 'Ver más';
+  mas.type = 'button';
+  mas.hidden = true;
+  const lista = document.createElement('div');
+  const estado = document.createElement('p');
+  estado.setAttribute('role','status');
+  let pendientes, token = 0;
+  async function cargar(filtros,pagina,actual) {
+    estado.textContent = 'Buscando anotaciones…';
+    mas.disabled = true;
+    try {
+      const {filas,hayMas} = await api('generalBitacora',{destino,...filtros,pagina});
+      if (vista !== generation || token !== actual) return;
+      for (const fila of filas) {
+        const tarjeta = document.createElement('article');
+        const titulo = document.createElement('h4');
+        titulo.textContent = `${dmy(fila.fecha)} · ${fila.grupo} · ${fila.actividad.replaceAll('-',' ')}`;
+        const autor = document.createElement('p');
+        autor.textContent = [fila.autor,fila.hora && new Date(fila.hora).toLocaleTimeString('es-CL',{timeZone:'America/Santiago'})].filter(Boolean).join(' · ');
+        const nota = document.createElement('p');
+        nota.textContent = fila.texto;
+        tarjeta.append(titulo,autor,nota);
+        lista.append(tarjeta);
+      }
+      estado.textContent = lista.childNodes.length ? '' :
+        hayMas ? 'Sin coincidencias en esta página. Puedes seguir buscando.' : 'No hay anotaciones para estos filtros.';
+      pendientes = {filtros,pagina:pagina+1};
+      mas.hidden = !hayMas;
+    } catch (error) {
+      if (vista === generation && token === actual) estado.textContent = error.message;
+    } finally {
+      if (token === actual) mas.disabled = false;
+    }
+  }
+  inicio.campo.required = true;
+  form.append(inicio.etiqueta,fin.etiqueta,etiquetaGrupo,autor.etiqueta,actividad.etiqueta,buscar);
+  form.addEventListener('submit',e=>{
+    e.preventDefault();
+    lista.replaceChildren();
+    mas.hidden = true;
+    void cargar({fecha:inicio.campo.value,fechaHasta:fin.campo.value,grupoId:grupo.value,
+      autor:autor.campo.value,actividad:actividad.campo.value},0,++token);
+  });
+  mas.onclick = () => { if (pendientes) void cargar(pendientes.filtros,pendientes.pagina,token); };
+  $('resultado').replaceChildren(form,estado,lista,mas);
+  api('generalGrupos',{destino}).then(({grupos})=>{
+    if (vista !== generation) return;
+    for (const g of grupos) grupo.append(new Option(`${g.fechaInicio ? 'Inicio '+dmy(g.fechaInicio) : 'Sin fecha de inicio'} · ${g.nombre}`,g.id));
+  }).catch(error=>{if(vista === generation) estado.textContent=error.message;});
 }
 const RT_DOCUMENTOS_PERFIL = [
   ['foto', 'Foto de perfil'],
