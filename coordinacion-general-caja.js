@@ -29,8 +29,8 @@ function select(opciones) {
 const dinero = (monto, moneda) => new Intl.NumberFormat('es-CL', {style:'currency', currency:moneda}).format(monto);
 const normal = valor => String(valor ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 const MONEDAS = ['CLP','ARS','BRL','USD'];
-const FONDOS = [['proveedores','Pago a proveedores'],['coordinacion','Gastos de coordinación']];
-const nombreFondo = clave => FONDOS.find(([id]) => id === clave)?.[1] || 'Saldo anterior';
+const FONDOS = [['proveedores','Pago a proveedores'],['coordinacion','Gastos de coordinación'],['entretencion','Entretención']];
+const nombreFondo = clave => FONDOS.find(([id]) => id === String(clave).split(':')[0])?.[1] || 'Saldo anterior';
 const etiquetaMovimiento = {
   abono:'Abono recibido', gasto:'Gasto', entrega:'Entrega de fondos', pago_delegado:'Pago delegado',
   pago_iniciado:'Pago iniciado', pago_ejecutado:'Pago ejecutado', devolucion:'Devolución'
@@ -60,7 +60,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
   panel.textContent = 'Cargando Caja…';
   let catalogo;
   try {
-    const caja = await api('generalCaja');
+    const caja = await api('generalCaja',{destino});
     if (!vigente()) return;
     const mostrarSaldos = saldos => Object.entries(saldos || {})
       .map(([moneda,monto]) => `${moneda} ${dinero(monto,moneda)}`).join(' · ') || 'Sin saldo registrado.';
@@ -68,7 +68,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const saldos = nodo('div');
     saldos.className = 'cg-caja-saldos';
     const tarjetas = !soloPersonal && caja.general && caja.saldosPorFondo
-      ? [...FONDOS.map(([fondo,titulo]) => [titulo,caja.saldosPorFondo[fondo]]),
+      ? [...FONDOS.map(([fondo,titulo]) => [fondo === 'entretencion' && destino ? titulo + ' · ' + destino : titulo,caja.saldosPorFondo[fondo]]),
         ...(saldoAnterior ? [['Saldo anterior', caja.saldoAnterior]] : [])]
       : [['Saldo disponible', caja.saldos]];
     for (const [titulo, valores] of tarjetas) {
@@ -137,7 +137,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       try {
         const requierePersona = abonoAdmin || ['entrega','pago'].includes(tipo) || (tipo === 'gasto' && !caja.general);
         const registrarOrigen = tipo === 'abono';
-        const opcionesFondo = tipo === 'gasto' ? FONDOS.filter(([id]) => id === 'coordinacion')
+        const opcionesFondo = tipo === 'gasto' ? FONDOS.filter(([id]) => id === 'coordinacion' || id === 'entretencion')
           : tipo === 'pago' ? FONDOS.filter(([id]) => id === 'proveedores') : FONDOS;
         const fondo = select([...opcionesFondo,
           ...(saldoAnterior && ['gasto','pago','entrega'].includes(tipo) ? [['','Saldo anterior']] : [])]);
@@ -178,7 +178,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           campo('Comprobante bancario del cargo en CLP',archivoBancario));
         const etiquetaArchivo = campo(tipo === 'gasto' ? 'Comprobante de la compra' : 'Comprobante de recepción',comprobante);
         function configurarImportes() {
-          const gastoCLP = tipo === 'gasto' && fondo.value === 'coordinacion';
+          const gastoCLP = tipo === 'gasto' && ['coordinacion','entretencion'].includes(fondo.value);
           moneda.disabled = gastoCLP;
           if (gastoCLP) moneda.value = 'CLP';
           monto.min = monto.step = moneda.value === 'CLP' ? '1' : '0.01';
@@ -321,7 +321,33 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         try { descargar(await api('generalCajaComprobante',{movimientoId:mov.id,clase})); }
         catch(error) { estado.textContent = error.message; }
       }));
-      if (['entrega','pago_delegado'].includes(mov.tipo)) {
+      if (mov.archivado) tarjeta.append(nodo('p','Archivado · ' + (mov.motivoCorreccion || '')));
+      if (!soloPersonal && caja.general && mov.actor?.id === caja.id && !mov.archivado &&
+          ['abono','gasto','entrega'].includes(mov.tipo) && !mov.pagoId &&
+          !mov.abonoId && !mov.unidadesDevueltas && !mov.entregaId) {
+        for (const archivar of [false,true]) tarjeta.append(boton(archivar ? 'Archivar' : 'Editar',()=>{
+          const motivo = input();
+          motivo.required = true;
+          motivo.maxLength = 200;
+          const clave = input('password');
+          clave.required = true;
+          const concepto = input('text',mov.concepto);
+          concepto.required = true;
+          const monto = input('number',String(mov.monto));
+          monto.min = monto.step = mov.moneda === 'CLP' ? '1' : '0.01';
+          monto.required = true;
+          guardarFormulario([
+            nodo('p',`${archivar ? 'Archivar' : 'Editar'} · ${mov.concepto} · ${dinero(mov.monto,mov.moneda)}`),
+            ...(!archivar ? [campo('Concepto',concepto),campo('Monto en ' + mov.moneda,monto)] : []),
+            campo('Motivo',motivo),campo('Clave de corrección',clave)
+          ],archivar ? 'Confirmar archivo' : 'Guardar corrección',async id => {
+            await api('generalCajaCorregir',{id,movimientoId:mov.id,version:mov.versionCorreccion || 0,
+              archivar,motivo:motivo.value,clave:clave.value,concepto:concepto.value,monto:monto.value});
+          });
+          formulario.scrollIntoView({block:'nearest',behavior:'smooth'});
+        }));
+      }
+      if (!mov.archivado && ['entrega','pago_delegado'].includes(mov.tipo)) {
         const pago = caja.pagos.find(x=>x.id === mov.pagoId);
         const disponible = mov.unidades - (mov.unidadesDevueltas || 0) - (pago?.unidadesPagadas || 0);
         if (disponible > 0 && (!pago || pago.estado === 'pagado')) {
