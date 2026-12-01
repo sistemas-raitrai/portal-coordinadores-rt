@@ -11,12 +11,12 @@ import { mostrarHoteles, mostrarComidas, mostrarComidasDestino, mostrarDocumento
 const API = 'https://southamerica-west1-sist-op-rt.cloudfunctions.net/controlCoordinadoresApi';
 const $ = id => document.getElementById(id);
 const labels = {
-  itinerario: 'Itinerarios',
+  itinerario: 'Itinerario',
   hoy: 'Agenda por fecha',
   bitacora: 'Bitácora',
-  nomina: 'Nóminas',
+  nomina: 'Nómina',
   hoteles: 'Hoteles',
-  comidas: 'Comidas especiales',
+  comidas: 'Dietas especiales',
   documentos: 'Documentos',
   vouchers: 'Vouchers',
   nfc: 'Pulseras NFC',
@@ -579,7 +579,10 @@ function renderMenu() {
 
   const menu = [...new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id))];
   if (selected.modulos.includes('itinerario')) menu.push('vouchers');
-  if (menu.includes('caja')) menu.unshift(...menu.splice(menu.indexOf('caja'), 1));
+  const orden = ['caja', 'itinerario', 'hoy', 'bitacora', 'vouchers', 'nomina',
+    'nfc', 'hoteles', 'comidas', 'documentos', 'renuncia'];
+  menu.sort((a, b) => (orden.includes(a) ? orden.indexOf(a) : orden.length) -
+    (orden.includes(b) ? orden.indexOf(b) : orden.length));
   for (const id of menu) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -734,10 +737,11 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
         ${pendienteAsistencia ? `<p>Asistencia pendiente · ${esc(fila.paxPlan ?? '—')} PAX planificados</p>` : `
         <fieldset>
           <legend>Asistencia real · Total guardado: ${esc(total)}</legend>
-          <label>Estudiantes <input name="estudiantes" type="number" min="0" step="1" value="${esc(correo?.estudiantes ?? (total === 0 ? '0' : ''))}"></label>
-          <label>Adultos <input name="adultos" type="number" min="0" step="1" value="${esc(correo?.adultos ?? (total === 0 ? '0' : ''))}"></label>
+          <label>Estudiantes <input name="estudiantes" type="number" min="0" step="1" value="${esc(fila.asistencia?.estudiantes ?? correo?.estudiantes ?? (total === 0 ? '0' : ''))}"></label>
+          <label>Adultos <input name="adultos" type="number" min="0" step="1" value="${esc(fila.asistencia?.adultos ?? correo?.adultos ?? (total === 0 ? '0' : ''))}"></label>
         </fieldset>`}
         <label>Observaciones del PDF <textarea name="observaciones" rows="3" maxlength="600">${esc(correo?.observaciones || '')}</textarea></label>
+        ${fila.futuro ? '' : '<button type="button" data-accion="generalVoucherAsistencia">Guardar asistencia</button>'}
         <button type="button" data-accion="generalVoucherPdf">Descargar PDF</button>
         <button type="button" data-accion="generalVoucherEnviar">${enviado ? 'Reenviar por SendGrid' : 'Enviar por SendGrid'}</button>
         ${enviado ? '' : '<button type="button" data-accion="generalVoucherMarcar">Marcar como enviado manualmente</button>'}
@@ -785,17 +789,22 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
     boton.addEventListener('click', async () => {
       const accion = boton.dataset.accion;
       const manual = accion === 'generalVoucherMarcar';
+      const guardar = accion === 'generalVoucherAsistencia';
       const descargar = accion === 'generalVoucherPdf';
       const prueba = accion === 'generalVoucherPrueba';
       const correoInput = form.elements[prueba ? 'prueba' : 'destinatario'];
       const destinatario = correoInput.value.trim();
-      if (!descargar && ((!manual && !destinatario) || !correoInput.checkValidity())) {
+      if (!guardar && !descargar && ((!manual && !destinatario) || !correoInput.checkValidity())) {
         estado.textContent = 'Ingresa un correo de destino válido.';
         correoInput.focus();
         return;
       }
       const estudiantes = form.elements.estudiantes?.valueAsNumber;
       const adultos = form.elements.adultos?.valueAsNumber;
+      if (!guardar && !manual && !pendienteAsistencia && fila.pax == null) {
+        estado.textContent = 'Guarda la asistencia antes de generar o enviar el voucher.';
+        return;
+      }
       if (!manual && !pendienteAsistencia && (
         !Number.isSafeInteger(estudiantes) || estudiantes < 0 ||
         !Number.isSafeInteger(adultos) || adultos < 0 ||
@@ -807,7 +816,7 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
         return;
       }
       if (manual && !confirm('¿Registrar que el voucher se envió fuera del portal?')) return;
-      if (!manual && !descargar && !prueba &&
+      if (!guardar && !manual && !descargar && !prueba &&
           !confirm(`¿${enviado ? 'Reenviar' : 'Enviar'} el voucher a ${destinatario}?`)) return;
       botones.forEach(b => { b.disabled = true; });
       estado.textContent = 'Procesando…';
