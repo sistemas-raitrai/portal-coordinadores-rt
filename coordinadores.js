@@ -10684,6 +10684,80 @@ function renderVoucherHTMLSync(g, fechaISO, act, proveedorDoc=null, compact=fals
       ${compact?'':'<hr><div class="meta">FIRMA COORDINADOR: ________________________________</div>'}
     </div>`;
 }
+
+function agregarTestMailVoucher(contenedor, firebaseAuth) {
+  const usuario = firebaseAuth.currentUser;
+  const correoUsuario = String(usuario?.email || "").trim().toLowerCase();
+
+  if (correoUsuario !== "sistemas@raitrai.cl") return;
+
+  const panel = document.createElement("section");
+  panel.innerHTML = `
+    <form class="rtVoucherTestMail">
+      <label>
+        Correo para la prueba
+        <input
+          name="destinatario"
+          type="email"
+          autocomplete="email"
+          placeholder="nombre@correo.cl"
+          maxlength="254"
+          required
+        >
+      </label>
+      <button type="submit">TestMail</button>
+      <p role="status" aria-live="polite"></p>
+    </form>
+  `;
+
+  const formulario = panel.querySelector("form");
+  const boton = panel.querySelector("button");
+  const estado = panel.querySelector('[role="status"]');
+
+  formulario.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (boton.disabled) return;
+
+    const destinatario = formulario.elements.destinatario.value.trim();
+    boton.disabled = true;
+    estado.textContent = "Enviando correo de prueba…";
+
+    try {
+      const sesion = firebaseAuth.currentUser;
+      if (!sesion) {
+        throw new Error("Inicia sesión nuevamente.");
+      }
+
+      const token = await sesion.getIdToken();
+      const respuesta = await fetch(
+        "https://southamerica-west1-sist-op-rt.cloudfunctions.net/enviarTestMailVoucher",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ destinatario })
+        }
+      );
+
+      const resultado = await respuesta.json().catch(() => null);
+
+      if (!respuesta.ok || resultado?.ok !== true) {
+        throw new Error(resultado?.error || "No se pudo confirmar el envío.");
+      }
+
+      estado.textContent = resultado.mensaje;
+    } catch (error) {
+      estado.textContent = error.message || "No se pudo enviar el correo.";
+    } finally {
+      boton.disabled = false;
+    }
+  });
+
+  contenedor.append(panel);
+}
+
 async function openVoucherModal(g, fechaISO, act, servicio, tipo){
   if (tipo === 'CORREO' && getSavedAsistencia(g, fechaISO, act.actividad)?.paxFinal == null) {
     alert('Primero guarda la asistencia de la actividad.');
@@ -10770,7 +10844,9 @@ ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
       window.location.href = `mailto:${encodeURIComponent(destinatario.value.trim())}?${parametros}`;
       finalizar.disabled = false;
     };
-
+    
+    agregarTestMailVoucher(body, auth);
+    
     finalizar.onclick = async () => {
       finalizar.disabled = true;
       const correo = correoYaEnviado ? correoGuardado : { estado: 'ENVIADA', enviadaAt: serverTimestamp() };
