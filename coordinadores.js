@@ -10685,79 +10685,6 @@ function renderVoucherHTMLSync(g, fechaISO, act, proveedorDoc=null, compact=fals
     </div>`;
 }
 
-function agregarTestMailVoucher(contenedor, firebaseAuth) {
-  const usuario = firebaseAuth.currentUser;
-  const correoUsuario = String(usuario?.email || "").trim().toLowerCase();
-
-  if (correoUsuario !== "sistemas@raitrai.cl") return;
-
-  const panel = document.createElement("section");
-  panel.innerHTML = `
-    <form class="rtVoucherTestMail">
-      <label>
-        Correo para la prueba
-        <input
-          name="destinatario"
-          type="email"
-          autocomplete="email"
-          placeholder="nombre@correo.cl"
-          maxlength="254"
-          required
-        >
-      </label>
-      <button type="submit">TestMail</button>
-      <p role="status" aria-live="polite"></p>
-    </form>
-  `;
-
-  const formulario = panel.querySelector("form");
-  const boton = panel.querySelector("button");
-  const estado = panel.querySelector('[role="status"]');
-
-  formulario.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (boton.disabled) return;
-
-    const destinatario = formulario.elements.destinatario.value.trim();
-    boton.disabled = true;
-    estado.textContent = "Enviando correo de prueba…";
-
-    try {
-      const sesion = firebaseAuth.currentUser;
-      if (!sesion) {
-        throw new Error("Inicia sesión nuevamente.");
-      }
-
-      const token = await sesion.getIdToken();
-      const respuesta = await fetch(
-        "https://southamerica-west1-sist-op-rt.cloudfunctions.net/enviarTestMailVoucher",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({ destinatario })
-        }
-      );
-
-      const resultado = await respuesta.json().catch(() => null);
-
-      if (!respuesta.ok || resultado?.ok !== true) {
-        throw new Error(resultado?.error || "No se pudo confirmar el envío.");
-      }
-
-      estado.textContent = resultado.mensaje;
-    } catch (error) {
-      estado.textContent = error.message || "No se pudo enviar el correo.";
-    } finally {
-      boton.disabled = false;
-    }
-  });
-
-  contenedor.append(panel);
-}
-
 async function openVoucherModal(g, fechaISO, act, servicio, tipo){
   if (tipo === 'CORREO' && getSavedAsistencia(g, fechaISO, act.actividad)?.paxFinal == null) {
     alert('Primero guarda la asistencia de la actividad.');
@@ -10810,52 +10737,90 @@ Grupo: ${referencia}.
 Saludos,
 ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
     const actKey = slug(act.actividad || 'actividad');
-    const correoGuardado = g.serviciosEstado?.[fechaISO]?.[actKey]?.correo;
-    const correoYaEnviado = correoGuardado?.estado === 'ENVIADA';
+    let correoGuardado = g.serviciosEstado?.[fechaISO]?.[actKey]?.correo;
+    let envioConfirmado = correoGuardado?.estado === 'ENVIADA';
 
     body.innerHTML = `
       <form class="rtVoucherCorreo">
-        <p>Envía el correo desde tu aplicación y vuelve para confirmar el envío.</p>
-        <label>Para <input name="destinatario" type="email" required value="${escapeHTMLServicio(provEmail)}"></label>
+        <label>Para <input name="destinatario" type="email" required maxlength="254" value="${escapeHTMLServicio(provEmail)}"></label>
         <details>
           <summary>Revisar o editar el mensaje</summary>
-          <label>CC <input name="copia" type="email" value="operaciones@raitrai.cl"></label>
-          <label>Asunto <input name="asunto" value="${escapeHTMLServicio(subject)}"></label>
-          <label>Mensaje <textarea name="mensaje" rows="7">${escapeHTMLServicio(defaultBody)}</textarea></label>
+          <p>CC del envío real: operaciones@raitrai.cl</p>
+          <label>Asunto <input name="asunto" required maxlength="250" value="${escapeHTMLServicio(subject)}"></label>
+          <label>Mensaje <textarea name="mensaje" required maxlength="10000" rows="7">${escapeHTMLServicio(defaultBody)}</textarea></label>
         </details>
+        <p>El correo incluye el voucher PDF con la asistencia guardada.</p>
         <div class="rowflex">
-          <button type="submit" class="btn sec">Abrir correo</button>
-          <button type="button" name="finalizar" class="btn ok"${correoYaEnviado ? '' : ' disabled'}>
-            ${correoYaEnviado ? 'Finalizar actividad' : 'Confirmar envío y finalizar'}
-          </button>
+          <button type="submit" name="enviar" class="btn sec"${envioConfirmado ? ' disabled' : ''}>Enviar voucher</button>
+          <button type="button" name="finalizar" class="btn ok"${envioConfirmado ? '' : ' disabled'}>Finalizar actividad</button>
         </div>
+        <label>Correo para la prueba <input name="correoPrueba" type="email" maxlength="254" autocomplete="email"></label>
+        <button type="button" name="testMail" class="btn sec">TestMail</button>
+        <p role="status" aria-live="polite"></p>
       </form>`;
 
     const form = body.querySelector('.rtVoucherCorreo');
-    const { destinatario, copia, asunto, mensaje, finalizar } = form.elements;
+    const { destinatario, asunto, mensaje, enviar, finalizar, correoPrueba, testMail } = form.elements;
+    const estado = form.querySelector('[role="status"]');
+    if (envioConfirmado) estado.textContent = 'El voucher ya se envió. Puedes finalizar la actividad.';
+
+    async function enviarVoucher(prueba) {
+      if (testMail.disabled || (!prueba && envioConfirmado)) return;
+      const correo = prueba ? correoPrueba : destinatario;
+      if (!correo.value.trim()) {
+        estado.textContent = prueba ? 'Ingresa un correo para la prueba.' : 'Ingresa el correo del proveedor.';
+        correo.focus();
+        return;
+      }
+      if (!correo.reportValidity() || !asunto.reportValidity() || !mensaje.reportValidity()) return;
+      if (!prueba && !confirm('¿Enviar el voucher a ' + correo.value.trim() + '?')) return;
+
+      enviar.disabled = testMail.disabled = finalizar.disabled = true;
+      estado.textContent = prueba ? 'Enviando correo de prueba…' : 'Enviando voucher…';
+      try {
+        const resultado = await llamarApiPerfil(prueba ? 'voucherTestMail' : 'voucherEnviar', {
+          grupoId: g.id,
+          fecha: fechaISO,
+          actividad: act.actividad,
+          destinatario: correo.value.trim(),
+          asunto: asunto.value.trim(),
+          mensaje: mensaje.value.trim()
+        });
+        if (!prueba) {
+          envioConfirmado = true;
+          correoGuardado = { estado: 'ENVIADA', enviadaAt: serverTimestamp() };
+          const detalle = await getDocFromServer(doc(db, 'grupos', g.id)).catch(() => null);
+          correoGuardado = detalle?.data()?.serviciosEstado?.[fechaISO]?.[actKey]?.correo || correoGuardado;
+          (g.serviciosEstado ||= {});
+          (g.serviciosEstado[fechaISO] ||= {});
+          (g.serviciosEstado[fechaISO][actKey] ||= {}).correo = correoGuardado;
+        }
+        estado.textContent = resultado.mensaje;
+      } catch (error) {
+        estado.textContent = error.message || 'No se pudo confirmar el envío.';
+      } finally {
+        enviar.disabled = envioConfirmado;
+        testMail.disabled = false;
+        finalizar.disabled = !envioConfirmado;
+      }
+    }
+
     form.onsubmit = evento => {
       evento.preventDefault();
-      const parametros = [
-        ['subject', asunto.value.trim()],
-        ['body', mensaje.value.trim().replace(/\r?\n/g, '\r\n')],
-        ['cc', copia.value.trim()]
-      ].filter(([, valor]) => valor)
-        .map(([clave, valor]) => `${clave}=${encodeURIComponent(valor)}`).join('&');
-      window.location.href = `mailto:${encodeURIComponent(destinatario.value.trim())}?${parametros}`;
-      finalizar.disabled = false;
+      void enviarVoucher(false);
     };
-    
-    agregarTestMailVoucher(body, auth);
-    
+    testMail.onclick = () => void enviarVoucher(true);
+
     finalizar.onclick = async () => {
       finalizar.disabled = true;
-      const correo = correoYaEnviado ? correoGuardado : { estado: 'ENVIADA', enviadaAt: serverTimestamp() };
+      const correo = correoGuardado;
+      const yaFinalizada = g.serviciosEstado?.[fechaISO]?.[actKey]?.estado === 'FINALIZADA';
       const guardado = await setEstadoServicio(g, fechaISO, act, 'FINALIZADA', true, correo);
       if (!guardado) {
         finalizar.disabled = false;
         return;
       }
-      if (correoYaEnviado) return;
+      if (!correo || yaFinalizada) return;
       try {
         await appendViajeLog(
           g.id,
