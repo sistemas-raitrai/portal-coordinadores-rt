@@ -14595,13 +14595,21 @@ async function renderFinanzas(g, pane){
     const file = cierre.querySelector('#upComp').files[0]||null;
     if (!file){ alert('Selecciona el comprobante.'); return; }
     if (file.size > 15*1024*1024){ alert('Archivo supera 15MB.'); return; }
+    const montoInformado = prompt('Monto efectivamente devuelto (CLP). Usa coma o punto decimal, sin separador de miles.',
+      String(sumPrev.transfer?.monto ?? Math.max(0,Number(saldos.CLP || 0))));
+    if (montoInformado === null) return;
+    const importe = montoInformado.trim().replace(',', '.');
+    const monto = Number(importe);
+    if (!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(monto) || monto <= 0 || !Number.isSafeInteger(monto)) {
+      alert('Ingresa un monto CLP válido.'); return;
+    }
     const safe = file.name.replace(/[^a-z0-9.\-_]/gi,'_');
     const path = `finanzas/${g.id}/comprobantes/${Date.now()}_${safe}`;
     const r = sRef(storage, path);
     await uploadBytes(r, file, { contentType: file.type || 'application/octet-stream' });
     const url = await getDownloadURL(r);
-    await updateFinanzasSummary(g.id, { transfer:{ done:true, fecha: todayISO(), medio:'TRANSFERENCIA', comprobanteUrl:url } });
-    sumPrev.transfer = { done:true, fecha: todayISO(), medio:'TRANSFERENCIA', comprobanteUrl:url };
+    await updateFinanzasSummary(g.id, { transfer:{ done:true, fecha: todayISO(), medio:'TRANSFERENCIA', comprobanteUrl:url, monto } });
+    sumPrev.transfer = { done:true, fecha: todayISO(), medio:'TRANSFERENCIA', comprobanteUrl:url, monto };
     if (chTransf) chTransf.checked = true;
     checkReady();
     showFlash('COMPROBANTE SUBIDO', 'ok');
@@ -14613,13 +14621,21 @@ async function renderFinanzas(g, pane){
     const file = cierre.querySelector('#upCash').files[0]||null;
     if (!file){ alert('Selecciona la constancia (foto/PDF).'); return; }
     if (file.size > 15*1024*1024){ alert('Archivo supera 15MB.'); return; }
+    const montoInformado = prompt('Monto efectivamente devuelto (USD). Usa coma o punto decimal, sin separador de miles.',
+      String(sumPrev.cashUsd?.monto ?? Math.max(0,Number(saldos.USD || 0))));
+    if (montoInformado === null) return;
+    const importe = montoInformado.trim().replace(',', '.');
+    const monto = Number(importe);
+    if (!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(monto) || monto <= 0) {
+      alert('Ingresa un monto USD válido.'); return;
+    }
     const safe = file.name.replace(/[^a-z0-9.\-_]/gi,'_');
     const path = `finanzas/${g.id}/efectivo_usd/${Date.now()}_${safe}`;
     const r = sRef(storage, path);
     await uploadBytes(r, file, { contentType: file.type || 'application/octet-stream' });
     const url = await getDownloadURL(r);
-    await updateFinanzasSummary(g.id, { cashUsd:{ done:true, fecha: todayISO(), medio:'EFECTIVO_USD', comprobanteUrl:url } });
-    sumPrev.cashUsd = { done:true, fecha: todayISO(), medio:'EFECTIVO_USD', comprobanteUrl:url };
+    await updateFinanzasSummary(g.id, { cashUsd:{ done:true, fecha: todayISO(), medio:'EFECTIVO_USD', comprobanteUrl:url, monto } });
+    sumPrev.cashUsd = { done:true, fecha: todayISO(), medio:'EFECTIVO_USD', comprobanteUrl:url, monto };
     if (chCash) chCash.checked = true;
     checkReady();
     showFlash('CONSTANCIA DE EFECTIVO SUBIDA', 'ok');
