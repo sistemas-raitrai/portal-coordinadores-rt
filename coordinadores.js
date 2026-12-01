@@ -6,7 +6,7 @@ import { onAuthStateChanged, signOut }
   from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-auth.js';
 import {
   collection, collectionGroup, getDocs, getDoc, doc, updateDoc, addDoc, setDoc, getDocsFromServer, getDocFromServer,
-  serverTimestamp, query, where, orderBy, limit, deleteField, deleteDoc, startAfter, writeBatch
+  serverTimestamp, query, where, orderBy, limit, deleteField, deleteDoc, startAfter, writeBatch, runTransaction
 } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-firestore.js';
 import { ref as sRef, uploadBytes, getDownloadURL, listAll, deleteObject }
   from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-storage.js';
@@ -1876,6 +1876,8 @@ async function ensureGrupoDetalleLoaded(
 
       serviciosEstado:
         raw.serviciosEstado || {},
+
+      vouchersGestionGeneral: raw.vouchersGestionGeneral || {},
 
       coordinadores:
         coordinadoresResumen.length
@@ -6994,6 +6996,7 @@ async function reloadGroupAndRender(groupId){
       itinerario:  normalizeItinerario(raw.itinerario),
       asistencias: raw.asistencias || {},
       serviciosEstado: raw.serviciosEstado || {},
+      vouchersGestionGeneral: raw.vouchersGestionGeneral || {},
       numeroNegocio: String(raw.numeroNegocio || raw.numNegocio || raw.idNegocio || raw.id || snap.id),
       identificador:  String(raw.identificador || raw.codigo || '')
     };
@@ -8639,80 +8642,36 @@ async function guardarRegistroActividad({
       );
     }
 
-    const anterior = getSavedAsistencia(
-      grupo,
-      fechaISO,
-      actName
-    ) || {};
-
-    /*
-     * Si en una actividad operativa se registra solamente una nota,
-     * conservamos cualquier asistencia guardada anteriormente.
-     */
-    const nuevoRegistro = {
-      ...anterior,
-
-      byUid:
-        usuario.uid,
-
-      byEmail:
-        String(
-          usuario.email ||
-          ''
-        ).toLowerCase(),
-
-      updatedAt:
-        serverTimestamp()
-    };
-
-    if (pax !== null) {
-      nuevoRegistro.paxFinal = pax;
-    }
-
-    /*
-     * Se mantiene por compatibilidad con los registros anteriores,
-     * aunque la bitácora verdadera se guarda en la subcolección.
-     */
-    nuevoRegistro.notas = nota;
-
-    const refGrupo = doc(
-      db,
-      'grupos',
-      grupo.id
-    );
-
-    const payload = {};
-
-    payload[
-      `asistencias.${fechaISO}.${actKey}`
-    ] = nuevoRegistro;
-
-    await updateDoc(
-      refGrupo,
-      payload
-    );
-
-    /*
-     * Espejo local para no volver a descargar todo el grupo.
-     */
-    setSavedAsistenciaLocal(
-      grupo,
-      fechaISO,
-      actName,
-      {
-        ...anterior,
-        ...(pax !== null
-          ? { paxFinal: pax }
-          : {}),
-        notas: nota,
-        byUid: usuario.uid,
-        byEmail: String(
-          usuario.email ||
-          ''
-        ).toLowerCase(),
-        updatedAt: new Date()
+    const refGrupo = doc(db, 'grupos', grupo.id);
+    const registro = await runTransaction(db, async tx => {
+      const snapshot = await tx.get(refGrupo);
+      if (!snapshot.exists()) throw new Error('El grupo ya no está disponible.');
+      const anterior = getSavedAsistencia(snapshot.data(), fechaISO, actName) || {};
+      const declaradaPorGeneral = anterior.origen === 'COORDINACION_GENERAL';
+      if (declaradaPorGeneral && pax !== null && pax !== Number(anterior.paxFinal)) {
+        throw new Error('Coordinación General ya declaró la asistencia de esta actividad.');
       }
-    );
+
+      const datos = { ...anterior, notas: nota };
+      if (!declaradaPorGeneral) {
+        datos.byUid = usuario.uid;
+        datos.byEmail = String(usuario.email || '').toLowerCase();
+        datos.updatedAt = serverTimestamp();
+        if (pax !== null) {
+          datos.paxFinal = pax;
+          if (pax !== Number(anterior.paxFinal)) {
+            delete datos.estudiantes;
+            delete datos.adultos;
+          }
+        }
+      }
+      tx.update(refGrupo, { [`asistencias.${fechaISO}.${actKey}`]: datos });
+      return datos;
+    });
+    setSavedAsistenciaLocal(grupo, fechaISO, actName, {
+      ...registro,
+      updatedAt: registro.origen === 'COORDINACION_GENERAL' ? registro.updatedAt : new Date()
+    });
 
     /*
      * La bitácora solo recibe un documento cuando efectivamente
@@ -9371,6 +9330,10 @@ async function renderActs(
       const paxInicial =
         guardado?.paxFinal ??
         '';
+      const asistenciaGeneral = guardado?.origen === 'COORDINACION_GENERAL'
+        ? '<p class="muted">Asistencia declarada por Coordinación General' +
+          (guardado.updatedAt?.toDate ? ' · ' + escapeHTMLServicio(fmtChile(guardado.updatedAt.toDate())) : '') +
+          '</p>' : '';
 
       /*
        * =====================================================
@@ -9397,6 +9360,7 @@ async function renderActs(
                 : 'NOAPLICA';
 
         contenido.innerHTML = `
+          ${asistenciaGeneral}
           <div
             class="rowflex"
             style="margin:.35rem 0"
@@ -9525,7 +9489,10 @@ async function renderActs(
               'btn sec';
 
             botonFinalizar.textContent =
-              tipoVoucher === 'CORREO' ? 'VOUCHER POR CORREO' : 'FINALIZAR…';
+              tipoVoucher === 'CORREO'
+                ? (grupo.vouchersGestionGeneral?.[fechaISO]?.[slug(actName)]
+                  ? 'VER VOUCHER ENVIADO' : 'VOUCHER POR CORREO')
+                : 'FINALIZAR…';
 
             botonFinalizar.onclick =
               async () => {
@@ -10686,6 +10653,33 @@ function renderVoucherHTMLSync(g, fechaISO, act, proveedorDoc=null, compact=fals
 }
 
 async function openVoucherModal(g, fechaISO, act, servicio, tipo){
+  if (tipo === 'CORREO') {
+    const clave = slug(act.actividad);
+    let datos;
+    try {
+      datos = (await getDocFromServer(doc(db, 'grupos', g.id))).data();
+    } catch (error) {
+      alert('No se pudo consultar el estado actual del voucher.');
+      return;
+    }
+    if (datos) g.asistencias = datos.asistencias || {};
+    const correo = datos?.vouchersGestionGeneral?.[fechaISO]?.[clave] ||
+      datos?.serviciosEstado?.[fechaISO]?.[clave]?.correo;
+    if (correo?.gestionadoPorGeneral || (correo?.estado === 'ENVIADA' && correo.canal === 'MANUAL')) {
+      document.getElementById('modalTitle').textContent = 'Voucher enviado por Coordinación General';
+      const body = document.getElementById('modalBody');
+      const fechaEnvio = correo.enviadaAt?.toDate?.();
+      body.textContent = [
+        correo.canal === 'MANUAL' ? 'Envío registrado manualmente' : 'Envío aceptado por SendGrid',
+        correo.anticipado ? 'Voucher anticipado' : '',
+        correo.destinatario, correo.usuarioEmail, fechaEnvio && fmtChile(fechaEnvio)
+      ].filter(Boolean).join(' · ');
+      const modal = document.getElementById('modalBack');
+      document.getElementById('modalClose').onclick = () => { modal.style.display = 'none'; };
+      modal.style.display = 'flex';
+      return;
+    }
+  }
   if (tipo === 'CORREO' && getSavedAsistencia(g, fechaISO, act.actividad)?.paxFinal == null) {
     alert('Primero guarda la asistencia de la actividad.');
     return;
@@ -12427,16 +12421,15 @@ async function setEstadoServicio(g, fechaISO, act, estado, logBitacora=false, co
   try{
     const key=slug(act.actividad||'');
     const path=doc(db,'grupos',g.id);
-    const payload = {
-      [`serviciosEstado.${fechaISO}.${key}`]: {
-        estado, updatedAt: serverTimestamp(), by: (state.user.email || '').toLowerCase(),
-        ...(correo ? { correo } : {})
-      }
-    };
-    await updateDoc(path,payload);
-    (g.serviciosEstado ||= {}); (g.serviciosEstado[fechaISO] ||= {}); g.serviciosEstado[fechaISO][key] = {
-      estado, ...(correo ? { correo: { estado: correo.estado, enviadaAt: new Date() } } : {})
-    };
+    const base = `serviciosEstado.${fechaISO}.${key}`;
+    await updateDoc(path, {
+      [base + '.estado']: estado,
+      [base + '.updatedAt']: serverTimestamp(),
+      [base + '.by']: (state.user.email || '').toLowerCase()
+    });
+    (g.serviciosEstado ||= {});
+    (g.serviciosEstado[fechaISO] ||= {});
+    (g.serviciosEstado[fechaISO][key] ||= {}).estado = estado;
     document.getElementById('modalBack').style.display='none';
     renderItinerario(g, document.getElementById('paneItin'), fechaISO);
 
