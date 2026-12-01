@@ -18,6 +18,7 @@ const labels = {
   hoteles: 'Hoteles',
   comidas: 'Comidas especiales',
   documentos: 'Documentos',
+  vouchers: 'Vouchers',
   nfc: 'Pulseras NFC',
   renuncia: 'Renuncia a actividad',
   caja: 'Caja'
@@ -577,6 +578,7 @@ function renderMenu() {
   if (!selected) return;
 
   const menu = [...new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id))];
+  if (selected.modulos.includes('itinerario')) menu.push('vouchers');
   if (menu.includes('caja')) menu.unshift(...menu.splice(menu.indexOf('caja'), 1));
   for (const id of menu) {
     const button = document.createElement('button');
@@ -601,6 +603,10 @@ async function openModule() {
   $('grupo').hidden = $('label-grupo').hidden = true;
   $('grupo').replaceChildren();
   $('resultado').textContent = 'Cargando…';
+  if (section === 'vouchers') {
+    mostrarVouchers(request, destination().id);
+    return;
+  }
   if (section === 'hoy') {
     mostrarHoy(request, destination().id);
     return;
@@ -633,6 +639,210 @@ async function openModule() {
   } catch (error) {
     if (request === generation) $('resultado').textContent = error.message;
   }
+}
+
+function mostrarVouchers(request, destino) {
+  const panel = $('resultado');
+  panel.innerHTML = `
+    <style>
+      .cg-voucher-form input,.cg-voucher-form textarea{display:block;width:100%;max-width:100%;padding:.5rem;border:1px solid var(--borde);border-radius:.5rem}
+      .cg-voucher-form fieldset{min-width:0;border:1px solid var(--borde);border-radius:.5rem}
+      .cg-voucher-form label>input,.cg-voucher-form label>textarea{margin-top:.25rem}
+    </style>
+    <form class="cg-voucher-form">
+      <label>Fecha de la actividad <input type="date" name="fecha" required value="${hoyChileAgenda()}"></label>
+      <button type="submit">Consultar vouchers</button>
+    </form>
+    <p role="status"></p>
+    <div></div>`;
+  const form = panel.querySelector('form');
+  const estado = panel.querySelector('[role=status]');
+  const lista = panel.lastElementChild;
+  let consulta = 0;
+
+  async function cargar() {
+    const numero = ++consulta;
+    const dia = form.elements.fecha.value;
+    const vigente = () => request === generation && numero === consulta;
+    lista.replaceChildren();
+    estado.textContent = 'Consultando vouchers…';
+    try {
+      const { filas } = await api('generalVouchers', { destino, fecha: dia });
+      if (!vigente()) return;
+      const enviados = filas.filter(fila => fila.correo?.estado === 'ENVIADA').length;
+      estado.textContent = filas.length
+        ? `${filas.length} vouchers · ${enviados} enviados · ${filas.length - enviados} sin envío confirmado`
+        : 'No hay actividades con Voucher por correo para esta fecha.';
+      for (const fila of filas) lista.append(tarjetaVoucherGeneral(fila, { destino, fecha: dia }, vigente, cargar));
+    } catch (error) {
+      if (vigente()) estado.textContent = error.message;
+    }
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void cargar();
+  });
+  form.elements.fecha.addEventListener('change', () => {
+    if (form.reportValidity()) void cargar();
+  });
+  void cargar();
+}
+
+function etiquetaEnvioVoucher(correo) {
+  if (!correo) return 'Pendiente';
+  if (correo.estado === 'ENVIADA') {
+    if (correo.canal === 'MANUAL') return 'Enviado manualmente';
+    if (correo.canal === 'SENDGRID') {
+      return correo.anticipado ? 'Anticipado · aceptado por SendGrid' : 'Aceptado por SendGrid';
+    }
+    return 'Envío registrado';
+  }
+  return ({ ENVIANDO: 'En proceso o por confirmar', POR_CONFIRMAR: 'Por confirmar', ERROR: 'Error de envío' })[correo.estado] || 'Pendiente';
+}
+
+function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
+  const tarjeta = document.createElement('article');
+  const correo = fila.correo;
+  const enviado = correo?.estado === 'ENVIADA';
+  const pendienteAsistencia = fila.futuro && fila.pax == null;
+  const total = fila.pax ?? (pendienteAsistencia ? null : 'sin registrar');
+  const asunto = correo?.asunto || `RAITRAI - Voucher · ${fila.actividad} · ${dmy(filtros.fecha)} · ${fila.grupo}`;
+  const mensaje = correo?.mensaje || [
+    'Hola,', '',
+    `Adjuntamos el voucher de ${fila.actividad} del grupo ${fila.grupo}.`,
+    pendienteAsistencia ? 'La asistencia está pendiente de confirmar.' : '',
+    '', 'Saludos,', 'Coordinación General · Rai Trai'
+  ].join('\n');
+  const fechaEnvio = correo?.fecha ? new Date(correo.fecha).toLocaleString('es-CL', { timeZone: 'America/Santiago' }) : '';
+  tarjeta.innerHTML = `
+    <h3>${esc(fila.actividad)}</h3>
+    <p>${esc([fila.grupo, fila.hora, fila.proveedor].filter(Boolean).join(' · '))}</p>
+    <p><strong>${esc(etiquetaEnvioVoucher(correo))}</strong>
+      ${esc([correo?.destinatario, fechaEnvio].filter(Boolean).join(' · '))}</p>
+    <details>
+      <summary>Historial de envíos</summary>
+      <div data-historial></div>
+    </details>
+    ${fila.ambiguo ? '<p>Hay dos actividades con el mismo nombre en este grupo y fecha. Revisa el itinerario para identificar el servicio.</p>' : `
+    <details>
+      <summary>Preparar voucher</summary>
+      <form class="cg-voucher-form" style="display:grid;gap:.5rem;margin-top:.75rem">
+        <label>Destinatario <input name="destinatario" type="email" maxlength="254" value="${esc(fila.destinatario)}"></label>
+        <label>Asunto <input name="asunto" maxlength="250" value="${esc(asunto.slice(0, 250))}"></label>
+        <label>Mensaje <textarea name="mensaje" rows="4" maxlength="10000">${esc(mensaje)}</textarea></label>
+        ${pendienteAsistencia ? `<p>Asistencia pendiente · ${esc(fila.paxPlan ?? '—')} PAX planificados</p>` : `
+        <fieldset>
+          <legend>Asistencia real · Total guardado: ${esc(total)}</legend>
+          <label>Estudiantes <input name="estudiantes" type="number" min="0" step="1" value="${esc(correo?.estudiantes ?? (total === 0 ? '0' : ''))}"></label>
+          <label>Adultos <input name="adultos" type="number" min="0" step="1" value="${esc(correo?.adultos ?? (total === 0 ? '0' : ''))}"></label>
+        </fieldset>`}
+        <label>Observaciones del PDF <textarea name="observaciones" rows="3" maxlength="600">${esc(correo?.observaciones || '')}</textarea></label>
+        <button type="button" data-accion="generalVoucherPdf">Descargar PDF</button>
+        <button type="button" data-accion="generalVoucherEnviar">${enviado ? 'Reenviar por SendGrid' : 'Enviar por SendGrid'}</button>
+        ${enviado ? '' : '<button type="button" data-accion="generalVoucherMarcar">Marcar como enviado manualmente</button>'}
+        <label>Correo de prueba <input name="prueba" type="email" maxlength="254"></label>
+        <button type="button" data-accion="generalVoucherPrueba">TestMail</button>
+        <p role="status"></p>
+      </form>
+    </details>`}`;
+
+  const datos = { ...filtros, grupoId: fila.grupoId, actividad: fila.actividad };
+  const historial = tarjeta.querySelector('[data-historial]');
+  historial.parentElement.addEventListener('toggle', async () => {
+    if (!historial.parentElement.open || historial.dataset.cargado) return;
+    historial.textContent = 'Cargando historial…';
+    try {
+      const resultado = await api('generalVoucherHistorial', datos);
+      if (!vigente()) return;
+      historial.dataset.cargado = 'true';
+      if (!resultado.historial.length) {
+        historial.textContent = 'Aún no hay envíos registrados.';
+        return;
+      }
+      const ul = document.createElement('ul');
+      for (const envio of resultado.historial) {
+        const li = document.createElement('li');
+        li.textContent = [
+          etiquetaEnvioVoucher(envio), envio.destinatario,
+          envio.fecha && new Date(envio.fecha).toLocaleString('es-CL', { timeZone: 'America/Santiago' }),
+          envio.usuarioEmail || envio.usuarioUid
+        ].filter(Boolean).join(' · ');
+        ul.append(li);
+      }
+      historial.replaceChildren(ul);
+    } catch (error) {
+      if (vigente()) historial.textContent = error.message;
+    }
+  });
+
+  const form = tarjeta.querySelector('form');
+  if (!form) return tarjeta;
+  form.addEventListener('submit', event => event.preventDefault());
+  const botones = [...form.querySelectorAll('button[data-accion]')];
+  const estado = form.querySelector('[role=status]');
+  for (const boton of botones) {
+    boton.addEventListener('click', async () => {
+      const accion = boton.dataset.accion;
+      const manual = accion === 'generalVoucherMarcar';
+      const descargar = accion === 'generalVoucherPdf';
+      const prueba = accion === 'generalVoucherPrueba';
+      const correoInput = form.elements[prueba ? 'prueba' : 'destinatario'];
+      const destinatario = correoInput.value.trim();
+      if (!descargar && ((!manual && !destinatario) || !correoInput.checkValidity())) {
+        estado.textContent = 'Ingresa un correo de destino válido.';
+        correoInput.focus();
+        return;
+      }
+      const estudiantes = form.elements.estudiantes?.valueAsNumber;
+      const adultos = form.elements.adultos?.valueAsNumber;
+      if (!manual && !pendienteAsistencia && (
+        !Number.isSafeInteger(estudiantes) || estudiantes < 0 ||
+        !Number.isSafeInteger(adultos) || adultos < 0 ||
+        (fila.pax != null && estudiantes + adultos !== Number(fila.pax))
+      )) {
+        estado.textContent = fila.pax == null
+          ? 'Ingresa los estudiantes y adultos que realmente asistieron.'
+          : 'Estudiantes y adultos deben sumar ' + fila.pax + '.';
+        return;
+      }
+      if (manual && !confirm('¿Registrar que el voucher se envió fuera del portal?')) return;
+      if (!manual && !descargar && !prueba &&
+          !confirm(`¿${enviado ? 'Reenviar' : 'Enviar'} el voucher a ${destinatario}?`)) return;
+      botones.forEach(b => { b.disabled = true; });
+      estado.textContent = 'Procesando…';
+      try {
+        const respuesta = await api(accion, {
+          ...datos, destinatario, asunto: form.elements.asunto.value.trim(),
+          mensaje: form.elements.mensaje.value.trim(),
+          observaciones: form.elements.observaciones.value.trim(),
+          estudiantes, adultos, reenviar: enviado && !prueba && !descargar && !manual
+        });
+        if (!vigente()) return;
+        if (descargar) {
+          const bytes = Uint8Array.from(atob(respuesta.pdf), c => c.charCodeAt(0));
+          const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+          const enlace = document.createElement('a');
+          enlace.href = url;
+          enlace.download = respuesta.nombre;
+          document.body.append(enlace);
+          enlace.click();
+          enlace.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          estado.textContent = 'PDF descargado.';
+        } else if (prueba) {
+          estado.textContent = respuesta.mensaje;
+        } else {
+          await actualizar();
+        }
+      } catch (error) {
+        if (vigente()) estado.textContent = error.message;
+      } finally {
+        botones.forEach(b => { b.disabled = false; });
+      }
+    });
+  }
+  return tarjeta;
 }
 
 async function loadItinerary() {
