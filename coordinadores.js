@@ -9829,10 +9829,18 @@ async function openInicioViajeModal(g){
   back.style.display = 'flex';
 }
 
+function coordinadorCierreActual() {
+  const id = state.viewingCoordId === '__ALL__' ? '' : getActiveCoordIdForGastos();
+  return id && id !== 'self' ? id : '';
+}
+
 async function ensureFinanzasSummary(groupId){
   try{
     const d = await getDoc(doc(db,'grupos',groupId,'finanzas','summary'));
-    return d.exists()? (d.data()||{}) : null;
+    if (!d.exists()) return null;
+    const summary = d.data() || {};
+    const cid = coordinadorCierreActual();
+    return cid ? summary.porCoordinador?.[cid] || null : summary;
   }catch(_){ return null; }
 }
 
@@ -13087,12 +13095,18 @@ async function loadAbonos(gid){
   // ojo: aquí debe usarse gid (parámetro), no g.id
   const qs = await getDocs(collection(db,'grupos', gid, 'finanzas_abonos'));
   const list = [];
-  qs.forEach(d => list.push({ id:d.id, ...(d.data()||{}) }));
+  const cid = coordinadorCierreActual();
+  qs.forEach(d => {
+    const dato = d.data() || {};
+    if (cid ? dato.coordinadorId === cid : state.is) list.push({id:d.id, ...dato});
+  });
   list.sort((a,b)=> String(b.fecha||'').localeCompare(String(a.fecha||'')));
   return list;
 }
 
 async function saveAbono(gid, abono){
+  const cid = coordinadorCierreActual();
+  if (!cid) throw new Error('Selecciona el coordinador que recibió el abono.');
   // separa la id y limpia undefined del resto de campos
   const { id, ...raw } = abono || {};
   const data = Object.fromEntries(
@@ -13106,6 +13120,7 @@ async function saveAbono(gid, abono){
       ref,
       {
         ...data,
+        coordinadorId:cid,
         updatedAt: serverTimestamp(),
         updatedBy: { uid: state.user.uid, email: (state.user.email||'').toLowerCase() }
       },
@@ -13118,6 +13133,7 @@ async function saveAbono(gid, abono){
       collection(db,'grupos', gid, 'finanzas_abonos'),
       {
         ...data,
+        coordinadorId:cid,
         createdAt: serverTimestamp(),
         createdBy: { uid: state.user.uid, email: (state.user.email||'').toLowerCase() }
       }
@@ -13375,9 +13391,11 @@ async function sumGastosPorMonedaDelGrupo(g, qNorm){
 
 // -------- Summary / Cierre finanzas ----------
 async function updateFinanzasSummary(gid, patch){
+  const cid = coordinadorCierreActual();
+  if (!cid) throw new Error('Selecciona un coordinador para guardar las finanzas.');
   await setDoc(
     doc(db,'grupos',gid,'finanzas','summary'),
-    { ...(patch || {}), lastUpdate:{ ts:serverTimestamp(), uid:state.user.uid, email:(state.user.email||'').toLowerCase() } },
+    { porCoordinador:{[cid]:{ ...(patch || {}), lastUpdate:{ ts:serverTimestamp(), uid:state.user.uid, email:(state.user.email||'').toLowerCase() } }} },
     { merge:true }
   );
 }
@@ -13928,8 +13946,18 @@ async function cargarAbonosSugeridos(g) {
 }
 
 async function renderFinanzas(g, pane){
+  if (!coordinadorCierreActual()) {
+    pane.textContent = 'Selecciona un coordinador para ver sus finanzas.';
+    return 0;
+  }
   pane.innerHTML='<div class="muted">CARGANDO…</div>';
   const qNorm = norm(state.groupQ||'');
+
+  const honorariosPendientes = llamarApiPerfil('myHonorariosContratoGet', {
+    grupoId: g.id
+  }).catch(() => ({estado:'error'}));
+
+  const honorariosContrato = await honorariosPendientes;
 
   // 1) Carga abonos y gastos APROBADOS (base)
   let abonos = await loadAbonos(g.id);
@@ -14356,17 +14384,13 @@ async function renderFinanzas(g, pane){
     const sumPrevOkCashUsd = !!sumPrev?.cashUsd?.done;
   
     // Checks UI actuales
-    const okTransf = !needTransfCLP || sumPrevOkTransf || (chTransf && chTransf.checked);
     const okCash   = !needCashUSD   || sumPrevOkCashUsd || (chCash   && chCash.checked);
   
-    // Boleta sugerida = 70.000 x días de viaje
-    const dias = daysBetweenInclusive(g.fechaInicio, g.fechaFin);
-    const boletaSugerida = 70000 * Math.max(0, dias||0);
   
     // Condiciones para habilitar
     const brlOk = brlZero, arsOk = arsZero;                // BRL y ARS deben ser 0 exacto
     const boletaOk = sumPrevOkBoleta;                      // boleta subida
-    const listo = sinPendientes && brlOk && arsOk && boletaOk && okTransf && okCash;
+    const listo = sinPendientes && brlOk && arsOk && boletaOk && okCash;
   
     const btn = cierre.querySelector('#btnCloseFin');
     if (btn) {
@@ -14379,7 +14403,17 @@ async function renderFinanzas(g, pane){
     // Mensajes guía
     const hints = [];
     // Línea informativa de boleta
-    hints.push(`• MONTO BRUTO DE BOLETA: CLP ${fmtCL(boletaSugerida)} (${dias||0} DÍAS).`);
+    if (honorariosContrato.estado === 'vigente') {
+      const {totalBruto, dias, origen} = honorariosContrato;
+      const detalle = origen === 'sustituto_externo'
+        ? `${dias} días remunerados × $73.000 · contrato sustituto`
+        : 'según contrato firmado';
+      hints.push(`• MONTO BRUTO DE BOLETA: CLP ${fmtCL(totalBruto)} (${detalle}).`);
+    } else if (honorariosContrato.estado === 'no_aplica') {
+      hints.push('• HONORARIOS CONTRACTUALES: contrato marcado como No aplica.');
+    } else {
+      hints.push('• MONTO BRUTO DE BOLETA: sin monto contractual confirmado. Consulta a Operaciones.');
+    }
     if (!boletaOk) hints.push('• FALTA SUBIR BOLETA DEL SII.');
     if (!sinPendientes) {
       hints.push('• FALTAN GASTOS POR REVISAR. EL MONTO A DEVOLVER SE MOSTRARÁ CUANDO TERMINE LA REVISIÓN.');
@@ -14392,7 +14426,7 @@ async function renderFinanzas(g, pane){
     
     if (needTransfCLP){
       // Mostramos siempre el saldo CLP a devolver; si aún no está ok, agregamos la instrucción
-      hints.push(`• SALDO CLP A DEVOLVER: CLP ${fmtCL(saldoEmpresaCLP)}${okTransf ? '' : ' — marca “TRANSFERENCIA REALIZADA (CLP)” y sube comprobante.'}`);
+      hints.push(`• SALDO CLP A DEVOLVER: CLP ${fmtCL(saldoEmpresaCLP)}${sumPrevOkTransf ? '' : ' — marca “TRANSFERENCIA REALIZADA (CLP)” y sube comprobante.'}`);
     }
     
     if (needCashUSD){
@@ -14646,9 +14680,7 @@ async function renderFinanzas(g, pane){
   
     if (!boletaOk){ alert('Debes subir boleta para cerrar.'); return; }
     if (!brlOk || !arsOk){ alert('BRL y ARS deben quedar en 0 para cerrar.'); return; }
-    if (needTransf && !sumPrev?.transfer?.done && !(chTransf && chTransf.checked)){
-      alert('Sobra CLP: marca TRANSFERENCIA REALIZADA (CLP) y sube el comprobante.'); return;
-    }
+    if (needTransf && !sumPrev?.transfer?.done && !confirm('Hay un saldo CLP por devolver. ¿Enviar a Rendición para revisión y eventual descuento de honorarios?')) return;
     if (needCash && !sumPrev?.cashUsd?.done && !(chCash && chCash.checked)){
       alert('Sobra USD: marca EFECTIVO DEVUELTO (USD) y sube la constancia.'); return;
     }
