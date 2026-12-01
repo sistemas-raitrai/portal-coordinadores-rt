@@ -10739,6 +10739,8 @@ ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
     const actKey = slug(act.actividad || 'actividad');
     let correoGuardado = g.serviciosEstado?.[fechaISO]?.[actKey]?.correo;
     let envioConfirmado = correoGuardado?.estado === 'ENVIADA';
+    const estudiantesGuardados = correoGuardado?.estudiantes ?? (Number(paxTX) === 0 ? 0 : '');
+    const adultosGuardados = correoGuardado?.adultos ?? (Number(paxTX) === 0 ? 0 : '');
 
     body.innerHTML = `
       <form class="rtVoucherCorreo">
@@ -10749,7 +10751,14 @@ ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
           <label>Asunto <input name="asunto" required maxlength="250" value="${escapeHTMLServicio(subject)}"></label>
           <label>Mensaje <textarea name="mensaje" required maxlength="10000" rows="7">${escapeHTMLServicio(defaultBody)}</textarea></label>
         </details>
-        <p>El correo incluye el voucher PDF con la asistencia guardada.</p>
+        <fieldset>
+          <legend>Asistencia real · Total guardado: ${escapeHTMLServicio(String(paxTX))}</legend>
+          <label>Estudiantes <input name="estudiantes" type="number" inputmode="numeric" min="0" step="1" required value="${escapeHTMLServicio(String(estudiantesGuardados))}"></label>
+          <label>Adultos <input name="adultos" type="number" inputmode="numeric" min="0" step="1" required value="${escapeHTMLServicio(String(adultosGuardados))}"></label>
+        </fieldset>
+        <label>Observaciones del voucher (opcional)
+          <textarea name="observaciones" rows="3" maxlength="600">${escapeHTMLServicio(correoGuardado?.observaciones || '')}</textarea>
+        </label>
         <div class="rowflex">
           <button type="submit" name="enviar" class="btn sec"${envioConfirmado ? ' disabled' : ''}>Enviar voucher</button>
           <button type="button" name="finalizar" class="btn ok"${envioConfirmado ? '' : ' disabled'}>Finalizar actividad</button>
@@ -10760,7 +10769,7 @@ ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
       </form>`;
 
     const form = body.querySelector('.rtVoucherCorreo');
-    const { destinatario, asunto, mensaje, enviar, finalizar, correoPrueba, testMail } = form.elements;
+    const { destinatario, asunto, mensaje, enviar, finalizar, correoPrueba, testMail, estudiantes, adultos, observaciones } = form.elements;
     const estado = form.querySelector('[role="status"]');
     if (envioConfirmado) estado.textContent = 'El voucher ya se envió. Puedes finalizar la actividad.';
 
@@ -10773,6 +10782,12 @@ ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
         return;
       }
       if (!correo.reportValidity() || !asunto.reportValidity() || !mensaje.reportValidity()) return;
+      if (!estudiantes.reportValidity() || !adultos.reportValidity()) return;
+      if (estudiantes.valueAsNumber + adultos.valueAsNumber !== Number(paxTX)) {
+        estado.textContent = 'Estudiantes y adultos deben sumar la asistencia guardada (' + paxTX + ').';
+        estudiantes.focus();
+        return;
+      }
       if (!prueba && !confirm('¿Enviar el voucher a ' + correo.value.trim() + '?')) return;
 
       enviar.disabled = testMail.disabled = finalizar.disabled = true;
@@ -10784,7 +10799,10 @@ ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
           actividad: act.actividad,
           destinatario: correo.value.trim(),
           asunto: asunto.value.trim(),
-          mensaje: mensaje.value.trim()
+          mensaje: mensaje.value.trim(),
+          estudiantes: estudiantes.valueAsNumber,
+          adultos: adultos.valueAsNumber,
+          observaciones: observaciones.value.trim()
         });
         if (!prueba) {
           envioConfirmado = true;
