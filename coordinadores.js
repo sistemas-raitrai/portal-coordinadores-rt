@@ -10738,7 +10738,7 @@ Saludos,
 ${g.coordinadorNombre || 'Equipo Rai Trai'}`;
     const actKey = slug(act.actividad || 'actividad');
     let correoGuardado = g.serviciosEstado?.[fechaISO]?.[actKey]?.correo;
-    let envioConfirmado = correoGuardado?.estado === 'ENVIADA';
+    let envioConfirmado = correoGuardado?.estado === 'ENVIADA' && !correoGuardado.anticipado;
     const estudiantesGuardados = correoGuardado?.estudiantes ?? (Number(paxTX) === 0 ? 0 : '');
     const adultosGuardados = correoGuardado?.adultos ?? (Number(paxTX) === 0 ? 0 : '');
 
