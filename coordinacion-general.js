@@ -674,6 +674,9 @@ function mostrarVouchers(request, destino) {
   let resultados;
   const actividad = selectorActividadGeneral(() => void cargar('', true));
   form.insertBefore(actividad.etiqueta, form.querySelector('button'));
+  lista.addEventListener('mostrar-todos-vouchers', () => {
+    actividad.limpiar();
+  });
   estiloPanelActividad(form, lista);
 
   async function cargar(aviso = "", reusar = false) {
@@ -787,6 +790,8 @@ function actividadVoucherGeneral(filas, filtros, vigente, actualizar, clave, abi
       try {
         if (completo && filas.some(item => item.ambiguo)) throw new Error('Resuelve primero las actividades duplicadas de este día.');
         if (!elegidos.length) throw new Error('Selecciona al menos un grupo.');
+        if (descargar && !await revisarDescargaVouchers(elegidos.map(item => item.fila))) return;
+        if (!vigente()) return;
         const datos = elegidos.map(({fila}) => ({
           grupoId: fila.grupoId, reenviar: fila.correo?.estado === 'ENVIADA'
         }));
@@ -826,6 +831,74 @@ function actividadVoucherGeneral(filas, filtros, vigente, actualizar, clave, abi
   return seccion;
 }
 
+function revisarDescargaVouchers(filas) {
+  const cantidad = valor => valor != null && valor !== '' && Number.isSafeInteger(Number(valor)) &&
+    Number(valor) >= 0 ? Number(valor) : null;
+  const pendientes = filas.filter(fila => {
+    const real = cantidad(fila.pax);
+    if (real == null) return false;
+    const estudiantes = cantidad(fila.asistencia?.estudiantes);
+    const adultos = cantidad(fila.asistencia?.adultos);
+    if (estudiantes != null || adultos != null) return estudiantes == null || adultos == null || estudiantes + adultos !== real;
+    const planE = cantidad(fila.plan?.estudiantes);
+    const planA = cantidad(fila.plan?.adultos);
+    return planE == null || planA == null || planE + planA !== real;
+  });
+  if (!pendientes.length) return Promise.resolve(true);
+
+  const dialogo = document.createElement('dialog');
+  const titulo = document.createElement('h3');
+  titulo.id = 'voucher-revision-' + crypto.randomUUID();
+  titulo.textContent = 'Revisa el desglose de asistencia';
+  dialogo.className = 'cg-voucher-revision';
+  dialogo.setAttribute('aria-labelledby', titulo.id);
+  const texto = document.createElement('p');
+  texto.textContent = 'El total real se conserva. Revisa cuántos asistentes eran estudiantes y cuántos eran adultos o profesores.';
+  const lista = document.createElement('ul');
+  for (const fila of pendientes) {
+    const item = document.createElement('li');
+    item.textContent = fila.grupo + ' · ' + fila.actividad + ' · Planificados: ' +
+      (fila.plan?.total ?? '—') + ' · Asistencia real: ' + fila.pax;
+    lista.append(item);
+  }
+  const acciones = document.createElement('form');
+  acciones.method = 'dialog';
+  for (const [valor, nombre] of [['revisar', 'Revisar desglose'], ['descargar', 'Descargar de todos modos']]) {
+    const boton = document.createElement('button');
+    boton.value = valor;
+    boton.textContent = nombre;
+    acciones.append(boton);
+  }
+  dialogo.append(titulo, texto, lista, acciones);
+  document.body.append(dialogo);
+  return new Promise(resolve => {
+    dialogo.addEventListener('close', () => {
+      const descargar = dialogo.returnValue === 'descargar';
+      dialogo.remove();
+      if (!descargar) {
+        const primera = pendientes[0];
+        const buscarTarjeta = () => [...document.querySelectorAll('[data-voucher-grupo]')].find(nodo =>
+          nodo.dataset.voucherGrupo === primera.grupoId && nodo.dataset.voucherActividad === primera.actividad);
+        let tarjeta = buscarTarjeta();
+        if (!tarjeta && document.querySelector('.cg-voucher-actividad')) {
+          document.querySelector('.cg-voucher-actividad').parentElement
+            .dispatchEvent(new Event('mostrar-todos-vouchers'));
+          tarjeta = buscarTarjeta();
+        }
+        if (tarjeta) {
+          const actividad = tarjeta.closest('.cg-voucher-actividad');
+          if (actividad) actividad.open = true;
+          const editor = tarjeta.querySelector('details:has(form)');
+          if (editor) editor.open = true;
+          tarjeta.querySelector('[name=estudiantes]')?.focus();
+        }
+      }
+      resolve(descargar);
+    }, { once: true });
+    dialogo.showModal();
+  });
+}
+
 function descargarArchivoVoucher(base64, nombre, tipo) {
   const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: tipo }));
@@ -852,6 +925,8 @@ function etiquetaEnvioVoucher(correo) {
 
 function tarjetaVoucherGeneral(fila, filtros, vigente, notificar, filasDia) {
   const tarjeta = document.createElement('article');
+  tarjeta.dataset.voucherGrupo = fila.grupoId;
+  tarjeta.dataset.voucherActividad = fila.actividad;
   const correo = fila.correo;
   let enviado = correo?.estado === 'ENVIADA';
   const pendienteAsistencia = fila.futuro && fila.pax == null;
@@ -961,6 +1036,9 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, notificar, filasDia) {
       if (manual && !confirm('¿Registrar que el voucher se envió fuera del portal?')) return;
       if (!guardar && !manual && !descargar && !prueba &&
           !confirm(`¿${enviado ? 'Reenviar' : 'Enviar'} el voucher a ${destinatario}?`)) return;
+      if (descargar && !await revisarDescargaVouchers(zipGrupo
+        ? filasDia.filter(item => item.grupoId === fila.grupoId) : [fila])) return;
+      if (!vigente()) return;
       botones.forEach(b => { b.disabled = true; });
       estado.textContent = guardar ? 'Guardando…' : 'Procesando…';
       try {
@@ -980,6 +1058,7 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, notificar, filasDia) {
           estado.textContent = zipGrupo ? 'ZIP descargado.' : 'PDF descargado.';
         } else if (guardar) {
           Object.assign(fila, { pax: respuesta.pax, borrador: respuesta });
+          if (respuesta.pax != null) fila.asistencia = { estudiantes: respuesta.estudiantes, adultos: respuesta.adultos };
           estado.textContent = respuesta.mensaje;
         } else if (prueba) {
           estado.textContent = respuesta.mensaje;
@@ -1381,49 +1460,106 @@ function guardarGrabacionNfc(lote, ref, codigo, url, usuario) {
   });
 }
 function selectorActividadGeneral(alCambiar) {
-  const etiqueta = document.createElement('fieldset');
+  const etiqueta = document.createElement('div');
   etiqueta.className = 'cg-selector-actividad';
-  const titulo = document.createElement('legend');
-  titulo.textContent = 'Actividad';
-  const buscar = document.createElement('input');
-  buscar.type = 'search';
-  buscar.placeholder = 'Escribe para encontrar una actividad';
-  buscar.setAttribute('aria-label', 'Filtrar opciones de actividad');
-  const campo = document.createElement('select');
-  campo.setAttribute('aria-label', 'Seleccionar actividad');
-  let opciones = [];
-  const clave = v => claveContadorGeneral(String(v));
-  function pintar() {
-    const valor = campo.value;
-    const filtro = clave(buscar.value);
-    campo.replaceChildren(new Option('Todas las actividades', ''));
-    for (const opcion of opciones) {
-      if (opcion.valor === valor || clave(opcion.nombre).includes(filtro)) {
-        campo.append(new Option(opcion.nombre, opcion.valor));
-      }
-    }
-    campo.value = [...campo.options].some(opcion => opcion.value === valor) ? valor : '';
+  const etiquetaTexto = document.createElement('label');
+  etiquetaTexto.textContent = 'Actividad';
+  const input = document.createElement('input');
+  const lista = document.createElement('ul');
+  const campo = document.createElement('input');
+  campo.type = 'hidden';
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.placeholder = 'Todas las actividades';
+  input.id = 'actividad-selector-' + crypto.randomUUID();
+  etiquetaTexto.htmlFor = input.id;
+  lista.id = input.id + '-opciones';
+  lista.hidden = true;
+  lista.setAttribute('role', 'listbox');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-controls', lista.id);
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-autocomplete', 'list');
+  let opciones = [], visibles = [], activa = -1;
+  const clave = valor => claveContadorGeneral(valor);
+
+  function cerrar() {
+    lista.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    input.value = opciones.find(item => item.valor === campo.value)?.nombre || '';
+    activa = -1;
   }
-  buscar.addEventListener('input', pintar);
-  buscar.addEventListener('keydown', event => {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    if (campo.options.length === 2) {
-      campo.selectedIndex = 1;
-      alCambiar();
-    } else campo.focus();
+  function elegir(item) {
+    campo.value = item.valor;
+    cerrar();
+    alCambiar();
+  }
+  function marcar(indice) {
+    activa = indice;
+    for (const [pos, item] of [...lista.children].entries()) item.classList.toggle('cg-opcion-activa', pos === activa);
+    const elemento = lista.children[activa];
+    if (elemento) {
+      input.setAttribute('aria-activedescendant', elemento.id);
+      elemento.scrollIntoView?.({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
+  }
+  function abrir(filtrar = false) {
+    const filtro = filtrar ? clave(input.value) : '';
+    visibles = [{ nombre: 'Todas las actividades', valor: '' },
+      ...opciones.filter(item => clave(item.nombre).includes(filtro))];
+    lista.replaceChildren();
+    visibles.forEach((item, indice) => {
+      const li = document.createElement('li');
+      li.id = lista.id + '-' + indice;
+      li.textContent = item.nombre;
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(item.valor === campo.value));
+      li.addEventListener('mousedown', event => event.preventDefault());
+      li.addEventListener('click', () => elegir(item));
+      lista.append(li);
+    });
+    if (filtro && visibles.length === 1) {
+      const aviso = document.createElement('li');
+      aviso.textContent = 'No se encontraron actividades.';
+      aviso.setAttribute('role', 'presentation');
+      lista.append(aviso);
+    }
+    lista.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    activa = -1;
+    input.removeAttribute('aria-activedescendant');
+  }
+  input.addEventListener('focus', () => { input.select(); abrir(); });
+  input.addEventListener('click', () => { if (lista.hidden) abrir(); });
+  input.addEventListener('input', () => abrir(true));
+  input.addEventListener('blur', cerrar);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { cerrar(); return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (lista.hidden) abrir();
+      marcar(event.key === 'ArrowDown' ? Math.min(activa + 1, visibles.length - 1) :
+        activa < 0 ? visibles.length - 1 : Math.max(0, activa - 1));
+    } else if (event.key === 'Enter' && !lista.hidden) {
+      event.preventDefault();
+      if (activa >= 0) elegir(visibles[activa]);
+      else if (visibles.length === 2) elegir(visibles[1]);
+    }
   });
-  campo.addEventListener('change', alCambiar);
-  etiqueta.append(titulo, buscar, campo);
+  etiqueta.append(etiquetaTexto, input, campo, lista);
   return {
     campo, etiqueta,
+    limpiar: () => elegir({ valor: '' }),
     opciones(nombres) {
       opciones = [...new Map(nombres.map(item => {
         const nombre = typeof item === 'string' ? item : item.nombre;
         const valor = typeof item === 'string' ? item : item.valor;
         return [clave(valor), { nombre, valor }];
       })).values()].sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
-      pintar();
+      if (!opciones.some(item => item.valor === campo.value)) campo.value = '';
+      if (lista.hidden) cerrar();
+      else abrir(true);
     }
   };
 }
@@ -1440,7 +1576,17 @@ function estiloPanelActividad(form, lista) {
     .cg-filtros-actividad fieldset{border:0;padding:0;grid-column:1/-1}
     .cg-filtros-actividad nav{grid-column:1/-1}
     .cg-filtros-actividad input,.cg-filtros-actividad select{width:100%;min-height:44px;padding:.55rem .75rem;border-radius:.65rem;border:1px solid #d9d1e8;background:#fff;font:inherit;color:inherit;box-sizing:border-box}
-    .cg-selector-actividad input{margin-bottom:.35rem}
+    .cg-selector-actividad{position:relative;min-width:0;grid-column:1/-1}
+    .cg-selector-actividad ul{position:absolute;z-index:10;top:100%;left:0;right:0;max-height:min(45vh,18rem);overflow:auto;margin:.2rem 0 0;padding:.25rem;list-style:none;background:white;border:1px solid #d9d1e8;border-radius:.65rem;box-shadow:0 .6rem 1.7rem #35254a25}
+    .cg-selector-actividad li{padding:.55rem .75rem;border-radius:.4rem}
+    .cg-selector-actividad [role=option]{cursor:pointer}
+    .cg-selector-actividad [role=option]:hover,.cg-selector-actividad li.cg-opcion-activa{background:#eee6f8}
+    .cg-selector-actividad [aria-selected=true]{font-weight:700}
+    .cg-voucher-revision{width:min(38rem,calc(100% - 2rem));box-sizing:border-box;border:1px solid #d9d1e8;border-radius:1rem;padding:1.25rem}
+    .cg-voucher-revision::backdrop{background:#21133270}
+    .cg-voucher-revision ul{max-height:40vh;overflow:auto}
+    .cg-voucher-revision form{display:flex;flex-wrap:wrap;gap:.6rem}
+    .cg-voucher-revision button{flex:1}
     .cg-filtros-actividad>button{background:#4e3269;color:white;border:0;border-radius:.7rem}
     .cg-lista-actividad article{border:1px solid #e5dfed;border-radius:1rem;padding:1rem;margin-block:.8rem}
     .cg-lista-actividad article h3,.cg-lista-actividad article h4{margin:.15rem 0 .55rem}
