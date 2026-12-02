@@ -654,6 +654,8 @@ function mostrarVouchers(request, destino) {
   const panel = $('resultado');
   panel.innerHTML = `
     <style>
+      .cg-voucher-actividad{padding:.9rem;border:1px solid var(--borde);border-radius:.65rem;margin-block:.7rem}
+      .cg-voucher-actividad>summary{cursor:pointer}
       .cg-voucher-form input,.cg-voucher-form textarea{display:block;width:100%;max-width:100%;padding:.5rem;border:1px solid var(--borde);border-radius:.5rem}
       .cg-voucher-form fieldset{min-width:0;border:1px solid var(--borde);border-radius:.5rem}
       .cg-voucher-form label>input,.cg-voucher-form label>textarea{margin-top:.25rem}
@@ -668,21 +670,45 @@ function mostrarVouchers(request, destino) {
   const estado = panel.querySelector('[role=status]');
   const lista = panel.lastElementChild;
   let consulta = 0;
+  const abiertas = new Set();
+  let resultados;
+  const actividad = selectorActividadGeneral(() => void cargar('', true));
+  form.insertBefore(actividad.etiqueta, form.querySelector('button'));
+  estiloPanelActividad(form, lista);
 
-  async function cargar() {
+  async function cargar(aviso = "", reusar = false) {
     const numero = ++consulta;
     const dia = form.elements.fecha.value;
     const vigente = () => request === generation && numero === consulta;
     lista.replaceChildren();
     estado.textContent = 'Consultando vouchers…';
     try {
-      const { filas } = await api('generalVouchers', { destino, fecha: dia });
+      const filas = reusar && resultados?.dia === dia ? resultados.filas :
+        (await api('generalVouchers', { destino, fecha: dia })).filas;
       if (!vigente()) return;
+      resultados = { dia, filas };
+      actividad.opciones(filas.map(fila => fila.actividad));
       const enviados = filas.filter(fila => fila.correo?.estado === 'ENVIADA').length;
       estado.textContent = filas.length
         ? `${filas.length} vouchers · ${enviados} enviados · ${filas.length - enviados} sin envío confirmado`
         : 'No hay actividades con Voucher por correo para esta fecha.';
-      for (const fila of filas) lista.append(tarjetaVoucherGeneral(fila, { destino, fecha: dia }, vigente, cargar));
+      if (aviso) estado.textContent = aviso + ' · ' + estado.textContent;
+      const actividades = new Map();
+      for (const fila of filas) {
+        if (actividad.campo.value && claveContadorGeneral(fila.actividad) !== claveContadorGeneral(actividad.campo.value)) continue;
+        const clave = [fila.actividad, fila.proveedor].map(valor => String(valor || '').trim()
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ')).join('|');
+        if (!actividades.has(clave)) actividades.set(clave, []);
+        actividades.get(clave).push(fila);
+      }
+      for (const [clave, grupos] of actividades) {
+        const tarjeta = actividadVoucherGeneral(grupos, { destino, fecha: dia }, vigente, () => {
+          const cantidad = filas.filter(fila => fila.correo?.estado === 'ENVIADA').length;
+          estado.textContent = `${filas.length} vouchers · ${cantidad} enviados · ${filas.length - cantidad} pendientes`;
+        }, dia + clave, abiertas, filas);
+        tarjeta.className = 'cg-voucher-actividad';
+        lista.append(tarjeta);
+      }
     } catch (error) {
       if (vigente()) estado.textContent = error.message;
     }
@@ -698,6 +724,120 @@ function mostrarVouchers(request, destino) {
   void cargar();
 }
 
+function actividadVoucherGeneral(filas, filtros, vigente, actualizar, clave, abiertas, filasDia) {
+  const seccion = document.createElement('details');
+  seccion.open = abiertas.has(clave);
+  seccion.addEventListener('toggle', () => {
+    if (seccion.open) abiertas.add(clave);
+    else abiertas.delete(clave);
+  });
+  const contarEnviados = () => filas.filter(fila => fila.correo?.estado === 'ENVIADA').length;
+  const seleccionables = filas.filter(fila => !fila.ambiguo);
+  const correos = [...new Set(seleccionables.map(fila => String(fila.destinatario || '').trim().toLowerCase()).filter(Boolean))];
+  seccion.innerHTML = `
+    <summary><strong>${esc(filas[0].actividad)}</strong> · ${esc(filas[0].proveedor || 'Proveedor sin registrar')}
+      · <span data-balance>${filas.length} grupos · ${contarEnviados()} enviados · ${filas.length - contarEnviados()} pendientes</span></summary>
+    <div data-grupos></div>
+    ${seleccionables.length ? `<details>
+      <summary>Enviar o descargar varios vouchers</summary>
+      <form class="cg-voucher-form" data-lote>
+        <label>Destinatario del correo conjunto <input name="destinatario" type="email" maxlength="254" value="${esc(correos.length === 1 ? correos[0] : '')}"></label>
+        <label>Asunto <input name="asunto" maxlength="250" value="${esc(('RAITRAI - Vouchers · ' + filas[0].actividad + ' · ' + dmy(filtros.fecha)).slice(0, 250))}"></label>
+        <label>Mensaje <textarea name="mensaje" rows="4" maxlength="10000">Hola,&#10;&#10;Adjuntamos los vouchers de los grupos seleccionados para este servicio.&#10;&#10;Saludos,&#10;Coordinación General · Rai Trai</textarea></label>
+        <button type="button" data-completo>Descargar actividad completa (PDF)</button>
+        <button type="button" data-descargar>Descargar seleccionados en ZIP</button>
+        <button type="button" data-enviar>Enviar seleccionados en un correo</button>
+        <p role="status"></p>
+      </form>
+    </details>` : ''}`;
+
+  function actualizarActividad() {
+    const enviados = contarEnviados();
+    seccion.querySelector('[data-balance]').textContent =
+      `${filas.length} grupos · ${enviados} enviados · ${filas.length - enviados} pendientes`;
+    actualizar();
+  }
+  const grupos = [];
+  const lista = seccion.querySelector('[data-grupos]');
+  for (const fila of filas) {
+    const tarjeta = tarjetaVoucherGeneral(fila, filtros, vigente, actualizarActividad, filasDia);
+    if (!fila.ambiguo) {
+      const etiqueta = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = !['ENVIADA', 'ENVIANDO', 'POR_CONFIRMAR'].includes(fila.correo?.estado);
+      etiqueta.append(checkbox, ' Seleccionar para enviar o descargar');
+      tarjeta.prepend(etiqueta);
+      grupos.push({ fila, tarjeta, checkbox });
+    }
+    lista.append(tarjeta);
+  }
+
+  const form = seccion.querySelector('form[data-lote]');
+  if (!seleccionables.length || !form) return seccion;
+  form.addEventListener('submit', event => event.preventDefault());
+  const estado = form.querySelector('[role=status]');
+  const botones = [...form.querySelectorAll('button')];
+  for (const boton of botones) {
+    boton.addEventListener('click', async () => {
+      if (!vigente()) return;
+      const completo = boton.hasAttribute('data-completo');
+      const descargar = completo || boton.hasAttribute('data-descargar');
+      const elegidos = completo ? grupos : grupos.filter(item => item.checkbox.checked);
+      try {
+        if (completo && filas.some(item => item.ambiguo)) throw new Error('Resuelve primero las actividades duplicadas de este día.');
+        if (!elegidos.length) throw new Error('Selecciona al menos un grupo.');
+        const datos = elegidos.map(({fila}) => ({
+          grupoId: fila.grupoId, reenviar: fila.correo?.estado === 'ENVIADA'
+        }));
+        const destinatario = form.elements.destinatario.value.trim();
+        if (!descargar && (!destinatario || !form.elements.destinatario.reportValidity())) {
+          throw new Error('Ingresa el correo del proveedor.');
+        }
+        const reenvios = datos.filter(item => item.reenviar).length;
+        if (!descargar && !confirm(`¿Enviar ${datos.length} PDF a ${destinatario} en un solo correo?` +
+          (reenvios ? ` Incluye ${reenvios} reenvío(s).` : ''))) return;
+
+        botones.forEach(control => { control.disabled = true; });
+        estado.textContent = completo ? 'Preparando PDF…' : descargar ? 'Preparando ZIP…' : 'Enviando vouchers…';
+        const resultado = await api(completo ? 'generalVoucherPdfActividad' : descargar ? 'generalVoucherZip' : 'generalVoucherLote', {
+          ...filtros, actividad: filas[0].actividad, grupos: datos, destinatario,
+          asunto: form.elements.asunto.value.trim(), mensaje: form.elements.mensaje.value.trim()
+        });
+        if (!vigente()) return;
+        if (descargar) {
+          descargarArchivoVoucher(completo ? resultado.pdf : resultado.zip, resultado.nombre, completo ? 'application/pdf' : 'application/zip');
+          estado.textContent = completo ? 'PDF descargado.' : 'ZIP descargado.';
+        } else {
+          for (const item of elegidos) {
+            item.tarjeta.actualizarEnvio('SENDGRID', destinatario);
+            item.checkbox.checked = false;
+          }
+          actualizarActividad();
+          estado.textContent = resultado.mensaje;
+        }
+      } catch (error) {
+        if (vigente()) estado.textContent = error.message;
+      } finally {
+        botones.forEach(control => { control.disabled = false; });
+      }
+    });
+  }
+  return seccion;
+}
+
+function descargarArchivoVoucher(base64, nombre, tipo) {
+  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: tipo }));
+  const enlace = document.createElement('a');
+  enlace.href = url;
+  enlace.download = nombre;
+  document.body.append(enlace);
+  enlace.click();
+  enlace.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 function etiquetaEnvioVoucher(correo) {
   if (!correo) return 'Pendiente';
   if (correo.estado === 'ENVIADA') {
@@ -710,10 +850,10 @@ function etiquetaEnvioVoucher(correo) {
   return ({ ENVIANDO: 'En proceso o por confirmar', POR_CONFIRMAR: 'Por confirmar', ERROR: 'Error de envío' })[correo.estado] || 'Pendiente';
 }
 
-function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
+function tarjetaVoucherGeneral(fila, filtros, vigente, notificar, filasDia) {
   const tarjeta = document.createElement('article');
   const correo = fila.correo;
-  const enviado = correo?.estado === 'ENVIADA';
+  let enviado = correo?.estado === 'ENVIADA';
   const pendienteAsistencia = fila.futuro && fila.pax == null;
   const total = fila.pax ?? (pendienteAsistencia ? null : 'sin registrar');
   const asunto = correo?.asunto || `RAITRAI - Voucher · ${fila.actividad} · ${dmy(filtros.fecha)} · ${fila.grupo}`;
@@ -725,9 +865,9 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
   ].join('\n');
   const fechaEnvio = correo?.fecha ? new Date(correo.fecha).toLocaleString('es-CL', { timeZone: 'America/Santiago' }) : '';
   tarjeta.innerHTML = `
-    <h3>${esc(fila.actividad)}</h3>
-    <p>${esc([fila.grupo, fila.hora, fila.proveedor].filter(Boolean).join(' · '))}</p>
-    <p><strong>${esc(etiquetaEnvioVoucher(correo))}</strong>
+    <h3>${esc(fila.grupo)}</h3>
+    <p>${esc([fila.hora, fila.proveedor].filter(Boolean).join(' · '))}</p>
+    <p data-envio><strong>${esc(etiquetaEnvioVoucher(correo))}</strong>
       ${esc([correo?.destinatario, fechaEnvio].filter(Boolean).join(' · '))}</p>
     <details>
       <summary>Historial de envíos</summary>
@@ -740,14 +880,14 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
         <label>Destinatario <input name="destinatario" type="email" maxlength="254" value="${esc(fila.destinatario)}"></label>
         <label>Asunto <input name="asunto" maxlength="250" value="${esc(asunto.slice(0, 250))}"></label>
         <label>Mensaje <textarea name="mensaje" rows="4" maxlength="10000">${esc(mensaje)}</textarea></label>
-        ${pendienteAsistencia ? `<p>Asistencia pendiente · ${esc(fila.paxPlan ?? '—')} PAX planificados</p>` : `
         <fieldset>
-          <legend>Asistencia real · Total guardado: ${esc(total)}</legend>
-          <label>Estudiantes <input name="estudiantes" type="number" min="0" step="1" value="${esc(fila.asistencia?.estudiantes ?? correo?.estudiantes ?? (total === 0 ? '0' : ''))}"></label>
-          <label>Adultos <input name="adultos" type="number" min="0" step="1" value="${esc(fila.asistencia?.adultos ?? correo?.adultos ?? (total === 0 ? '0' : ''))}"></label>
-        </fieldset>`}
-        <label>Observaciones del PDF <textarea name="observaciones" rows="3" maxlength="600">${esc(correo?.observaciones || '')}</textarea></label>
-        ${fila.futuro ? '' : '<button type="button" data-accion="generalVoucherAsistencia">Guardar asistencia</button>'}
+          <legend>${pendienteAsistencia ? 'PAX planificados · Asistencia pendiente' : 'Asistencia real'} · <span data-total>${esc(fila.pax ?? fila.plan?.total ?? '—')}</span> PAX</legend>
+          <label>Estudiantes <input name="estudiantes" type="number" min="0" step="1" value="${esc(fila.asistencia?.estudiantes ?? fila.borrador?.estudiantes ?? fila.plan?.estudiantes ?? '')}"></label>
+          <label>Adultos / profesores <input name="adultos" type="number" min="0" step="1" value="${esc(fila.asistencia?.adultos ?? fila.borrador?.adultos ?? fila.plan?.adultos ?? '')}"></label>
+        </fieldset>
+        <label>Observaciones del PDF <textarea name="observaciones" rows="3" maxlength="600">${esc(fila.borrador?.observaciones ?? correo?.observaciones ?? '')}</textarea></label>
+        <button type="button" data-accion="generalVoucherAsistencia">Guardar cambios</button>
+        <button type="button" data-accion="generalVoucherZipGrupo">Descargar todos los vouchers del grupo</button>
         <button type="button" data-accion="generalVoucherPdf">Descargar PDF</button>
         <button type="button" data-accion="generalVoucherEnviar">${enviado ? 'Reenviar por SendGrid' : 'Enviar por SendGrid'}</button>
         ${enviado ? '' : '<button type="button" data-accion="generalVoucherMarcar">Marcar como enviado manualmente</button>'}
@@ -789,6 +929,11 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
   const form = tarjeta.querySelector('form');
   if (!form) return tarjeta;
   form.addEventListener('submit', event => event.preventDefault());
+  const totalVista = form.querySelector('[data-total]');
+  for (const nombre of ['estudiantes', 'adultos']) form.elements[nombre].addEventListener('input', () => {
+    const totalIngresado = form.elements.estudiantes.valueAsNumber + form.elements.adultos.valueAsNumber;
+    totalVista.textContent = Number.isFinite(totalIngresado) ? totalIngresado : '—';
+  });
   const botones = [...form.querySelectorAll('button[data-accion]')];
   const estado = form.querySelector('[role=status]');
   for (const boton of botones) {
@@ -796,7 +941,8 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
       const accion = boton.dataset.accion;
       const manual = accion === 'generalVoucherMarcar';
       const guardar = accion === 'generalVoucherAsistencia';
-      const descargar = accion === 'generalVoucherPdf';
+      const zipGrupo = accion === 'generalVoucherZipGrupo';
+      const descargar = accion === 'generalVoucherPdf' || zipGrupo;
       const prueba = accion === 'generalVoucherPrueba';
       const correoInput = form.elements[prueba ? 'prueba' : 'destinatario'];
       const destinatario = correoInput.value.trim();
@@ -807,48 +953,41 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
       }
       const estudiantes = form.elements.estudiantes?.valueAsNumber;
       const adultos = form.elements.adultos?.valueAsNumber;
-      if (!guardar && !manual && !pendienteAsistencia && fila.pax == null) {
-        estado.textContent = 'Guarda la asistencia antes de generar o enviar el voucher.';
-        return;
-      }
-      if (!manual && !pendienteAsistencia && (
-        !Number.isSafeInteger(estudiantes) || estudiantes < 0 ||
-        !Number.isSafeInteger(adultos) || adultos < 0 ||
-        (fila.pax != null && estudiantes + adultos !== Number(fila.pax))
-      )) {
-        estado.textContent = fila.pax == null
-          ? 'Ingresa los estudiantes y adultos que realmente asistieron.'
-          : 'Estudiantes y adultos deben sumar ' + fila.pax + '.';
+      if (guardar && (!Number.isSafeInteger(estudiantes) || estudiantes < 0 ||
+          !Number.isSafeInteger(adultos) || adultos < 0)) {
+        estado.textContent = 'Ingresa estudiantes y adultos.';
         return;
       }
       if (manual && !confirm('¿Registrar que el voucher se envió fuera del portal?')) return;
       if (!guardar && !manual && !descargar && !prueba &&
           !confirm(`¿${enviado ? 'Reenviar' : 'Enviar'} el voucher a ${destinatario}?`)) return;
       botones.forEach(b => { b.disabled = true; });
-      estado.textContent = 'Procesando…';
+      estado.textContent = guardar ? 'Guardando…' : 'Procesando…';
       try {
         const respuesta = await api(accion, {
-          ...datos, destinatario, asunto: form.elements.asunto.value.trim(),
+          ...datos,
+          ...(zipGrupo ? { grupos: filasDia.filter(item => item.grupoId === fila.grupoId)
+            .map(item => ({ grupoId: item.grupoId, actividad: item.actividad })) } : {}),
+          destinatario, asunto: form.elements.asunto.value.trim(),
           mensaje: form.elements.mensaje.value.trim(),
           observaciones: form.elements.observaciones.value.trim(),
           estudiantes, adultos, reenviar: enviado && !prueba && !descargar && !manual
         });
         if (!vigente()) return;
         if (descargar) {
-          const bytes = Uint8Array.from(atob(respuesta.pdf), c => c.charCodeAt(0));
-          const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-          const enlace = document.createElement('a');
-          enlace.href = url;
-          enlace.download = respuesta.nombre;
-          document.body.append(enlace);
-          enlace.click();
-          enlace.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 30000);
-          estado.textContent = 'PDF descargado.';
+          descargarArchivoVoucher(zipGrupo ? respuesta.zip : respuesta.pdf, respuesta.nombre,
+            zipGrupo ? 'application/zip' : 'application/pdf');
+          estado.textContent = zipGrupo ? 'ZIP descargado.' : 'PDF descargado.';
+        } else if (guardar) {
+          Object.assign(fila, { pax: respuesta.pax, borrador: respuesta });
+          estado.textContent = respuesta.mensaje;
         } else if (prueba) {
           estado.textContent = respuesta.mensaje;
         } else {
-          await actualizar();
+          enviado = true;
+          tarjeta.actualizarEnvio(manual ? 'MANUAL' : 'SENDGRID', destinatario);
+          notificar();
+          estado.textContent = respuesta.mensaje;
         }
       } catch (error) {
         if (vigente()) estado.textContent = error.message;
@@ -857,6 +996,15 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, actualizar) {
       }
     });
   }
+  tarjeta.actualizarEnvio = (canal, destinatario) => {
+    enviado = true;
+    fila.correo = { ...fila.correo, estado: 'ENVIADA', canal, destinatario, anticipado: fila.futuro && fila.pax == null };
+    tarjeta.querySelector('[data-envio]').textContent = [etiquetaEnvioVoucher(fila.correo), destinatario].filter(Boolean).join(' · ');
+    delete historial.dataset.cargado;
+    historial.parentElement.open = false;
+    form.querySelector('[data-accion=generalVoucherMarcar]')?.remove();
+    form.querySelector('[data-accion=generalVoucherEnviar]').textContent = 'Reenviar por SendGrid';
+  };
   return tarjeta;
 }
 
@@ -1232,6 +1380,80 @@ function guardarGrabacionNfc(lote, ref, codigo, url, usuario) {
     });
   });
 }
+function selectorActividadGeneral(alCambiar) {
+  const etiqueta = document.createElement('fieldset');
+  etiqueta.className = 'cg-selector-actividad';
+  const titulo = document.createElement('legend');
+  titulo.textContent = 'Actividad';
+  const buscar = document.createElement('input');
+  buscar.type = 'search';
+  buscar.placeholder = 'Escribe para encontrar una actividad';
+  buscar.setAttribute('aria-label', 'Filtrar opciones de actividad');
+  const campo = document.createElement('select');
+  campo.setAttribute('aria-label', 'Seleccionar actividad');
+  let opciones = [];
+  const clave = v => claveContadorGeneral(String(v));
+  function pintar() {
+    const valor = campo.value;
+    const filtro = clave(buscar.value);
+    campo.replaceChildren(new Option('Todas las actividades', ''));
+    for (const opcion of opciones) {
+      if (opcion.valor === valor || clave(opcion.nombre).includes(filtro)) {
+        campo.append(new Option(opcion.nombre, opcion.valor));
+      }
+    }
+    campo.value = [...campo.options].some(opcion => opcion.value === valor) ? valor : '';
+  }
+  buscar.addEventListener('input', pintar);
+  buscar.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (campo.options.length === 2) {
+      campo.selectedIndex = 1;
+      alCambiar();
+    } else campo.focus();
+  });
+  campo.addEventListener('change', alCambiar);
+  etiqueta.append(titulo, buscar, campo);
+  return {
+    campo, etiqueta,
+    opciones(nombres) {
+      opciones = [...new Map(nombres.map(item => {
+        const nombre = typeof item === 'string' ? item : item.nombre;
+        const valor = typeof item === 'string' ? item : item.valor;
+        return [clave(valor), { nombre, valor }];
+      })).values()].sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
+      pintar();
+    }
+  };
+}
+
+function estiloPanelActividad(form, lista) {
+  form.classList.add('cg-filtros-actividad');
+  lista.classList.add('cg-lista-actividad');
+  if (document.getElementById('cg-estilo-actividad')) return;
+  const estilo = document.createElement('style');
+  estilo.id = 'cg-estilo-actividad';
+  estilo.textContent = `
+    .cg-filtros-actividad{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.85rem;align-items:end;background:#f7f6fc;border:1px solid #e4dff1;padding:1rem;border-radius:1rem;margin-bottom:1rem}
+    .cg-filtros-actividad label,.cg-filtros-actividad fieldset{min-width:0;margin:0}
+    .cg-filtros-actividad fieldset{border:0;padding:0;grid-column:1/-1}
+    .cg-filtros-actividad nav{grid-column:1/-1}
+    .cg-filtros-actividad input,.cg-filtros-actividad select{width:100%;min-height:44px;padding:.55rem .75rem;border-radius:.65rem;border:1px solid #d9d1e8;background:#fff;font:inherit;color:inherit;box-sizing:border-box}
+    .cg-selector-actividad input{margin-bottom:.35rem}
+    .cg-filtros-actividad>button{background:#4e3269;color:white;border:0;border-radius:.7rem}
+    .cg-lista-actividad article{border:1px solid #e5dfed;border-radius:1rem;padding:1rem;margin-block:.8rem}
+    .cg-lista-actividad article h3,.cg-lista-actividad article h4{margin:.15rem 0 .55rem}
+    .cg-lista-actividad details>summary{cursor:pointer}
+    .cg-metricas-actividad{display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:.55rem;margin-block:.8rem}
+    .cg-metricas-actividad>div{padding:.6rem .75rem;background:#f4f0fa;border-radius:.7rem}
+    .cg-metricas-actividad strong{display:block;font-size:1.25rem}
+    #titulo:focus:not(:focus-visible){outline:none}
+    #titulo:focus-visible{outline:2px solid #62477c;outline-offset:3px}
+  `;
+  document.head.append(estilo);
+}
+
 function controlAgenda(tipo, titulo, valor = '') {
   const etiqueta = document.createElement('label');
   const campo = document.createElement('input');
@@ -1249,7 +1471,7 @@ function hoyChileAgenda() {
 function mostrarHoy(vista,destino) {
   const inicio = controlAgenda('date','Fecha',hoyChileAgenda());
   const fin = controlAgenda('date','Hasta (opcional)');
-  const actividad = controlAgenda('search','Actividad (opcional)');
+  const actividad = selectorActividadGeneral(() => void consultar(true));
   const lista = document.createElement('div');
   const form = document.createElement('form');
   const navegar = document.createElement('nav');
@@ -1257,18 +1479,27 @@ function mostrarHoy(vista,destino) {
   buscar.textContent = 'Consultar agenda';
   let solicitud = 0;
 
-  async function consultar() {
+  let resultados;
+  let rangoGuardado;
+  async function consultar(reusar = false) {
     if (!inicio.campo.value || !form.reportValidity()) return;
     const actual = ++solicitud;
     lista.textContent = 'Cargando agenda…';
     try {
-      const {grupos,actividadesSinTramo} = await api('generalHoy',{
-        destino,fecha:inicio.campo.value,fechaHasta:fin.campo.value,actividad:actividad.campo.value
+      const rango = inicio.campo.value + '|' + fin.campo.value;
+      const resultado = reusar && resultados && rangoGuardado === rango ? resultados : await api('generalHoy',{
+        destino,fecha:inicio.campo.value,fechaHasta:fin.campo.value
       });
+      const {grupos,actividadesSinTramo} = resultado;
       if (vista !== generation || solicitud !== actual) return;
+      resultados = resultado;
+      rangoGuardado = rango;
+      actividad.opciones(grupos.flatMap(grupo => grupo.actividades.map(item => item.nombre)));
+      const elegida = claveContadorGeneral(actividad.campo.value);
       const bloques = new Map();
       const claveNombre = v => v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
       for (const grupo of grupos) for (const item of grupo.actividades) {
+        if (elegida && claveContadorGeneral(item.nombre) !== elegida) continue;
         const dia = item.fecha || inicio.campo.value;
         const hora = item.hora ? item.hora.padStart(5,'0') : 'Sin hora';
         const clave = JSON.stringify([dia,hora,claveNombre(item.nombre)]);
@@ -1334,6 +1565,7 @@ function mostrarHoy(vista,destino) {
   inicio.campo.required = true;
   form.append(inicio.etiqueta,navegar,fin.etiqueta,actividad.etiqueta,buscar);
   form.addEventListener('submit',e=>{e.preventDefault();void consultar();});
+  estiloPanelActividad(form, lista);
   $('resultado').replaceChildren(form,lista);
   void consultar();
 }
@@ -1375,7 +1607,7 @@ function agruparContadorGeneral(grupos, desde, hasta, filtro) {
       const nombre = String(item.nombre ?? '').trim();
       const clave = claveContadorGeneral(nombre);
       const fecha = item.fecha || (desde === hasta ? desde : '');
-      if (!clave || !clave.includes(filtro) || !fecha || fecha < desde || fecha > hasta) continue;
+      if (!clave || (filtro && clave !== filtro) || !fecha || fecha < desde || fecha > hasta) continue;
 
       if (!actividades.has(clave)) {
         actividades.set(clave, { nombre, fechas: new Map(), grupos: new Set(), totales: {} });
@@ -1415,8 +1647,19 @@ function pintarContadorGeneral(lista, actividades) {
     const tarjeta = document.createElement('article');
     const titulo = document.createElement('h3');
     titulo.textContent = actividad.nombre;
-    const total = document.createElement('p');
-    total.textContent = resumenContadorGeneral(actividad.totales, actividad.grupos.size);
+    const total = document.createElement('div');
+    total.className = 'cg-metricas-actividad';
+    for (const [nombre,cifra] of [
+      ['Grupos', actividad.grupos.size], ['PAX', cifraContadorGeneral(actividad.totales.pax)],
+      ['Estudiantes', cifraContadorGeneral(actividad.totales.estudiantes)],
+      ['Adultos / profesores', cifraContadorGeneral(actividad.totales.adultos)]
+    ]) {
+      const indicador = document.createElement('div');
+      const valor = document.createElement('strong');
+      valor.textContent = cifra;
+      indicador.append(valor, nombre);
+      total.append(indicador);
+    }
     tarjeta.append(titulo, total);
 
     for (const [fecha, dia] of [...actividad.fechas].sort(([a], [b]) => a.localeCompare(b))) {
@@ -1456,7 +1699,7 @@ function pintarContadorGeneral(lista, actividades) {
 function mostrarContadorGeneral(vista, destino) {
   const inicio = controlAgenda('date', 'Desde', hoyChileAgenda());
   const fin = controlAgenda('date', 'Hasta (opcional)');
-  const actividad = controlAgenda('search', 'Buscar por actividad');
+  const actividad = selectorActividadGeneral(pintar);
   const form = document.createElement('form');
   const boton = document.createElement('button');
   const estado = document.createElement('p');
@@ -1464,8 +1707,9 @@ function mostrarContadorGeneral(vista, destino) {
   inicio.campo.required = true;
   boton.textContent = 'Consultar contador';
   estado.setAttribute('role', 'status');
-  form.append(inicio.etiqueta, fin.etiqueta, boton);
-  $('resultado').replaceChildren(form, actividad.etiqueta, estado, lista);
+  form.append(inicio.etiqueta, fin.etiqueta, actividad.etiqueta, boton);
+  estiloPanelActividad(form, lista);
+  $('resultado').replaceChildren(form, estado, lista);
   let solicitud = 0;
   let respuesta = null;
 
@@ -1499,13 +1743,13 @@ function mostrarContadorGeneral(vista, destino) {
       });
       if (vista !== generation || actual !== solicitud) return;
       respuesta = { ...datos, desde, hasta };
+      actividad.opciones(datos.grupos.flatMap(grupo => grupo.actividades.map(item => item.nombre)));
       pintar();
     } catch (error) {
       if (vista === generation && actual === solicitud) estado.textContent = error.message;
     }
   }
 
-  actividad.campo.addEventListener('input', pintar);
   form.addEventListener('submit', event => {
     event.preventDefault();
     void consultar();
@@ -1517,7 +1761,7 @@ function mostrarBitacora(vista,destino) {
   const inicio = controlAgenda('date','Fecha',hoyChileAgenda());
   const fin = controlAgenda('date','Hasta (opcional)');
   const autor = controlAgenda('search','Correo del autor (opcional)');
-  const actividad = controlAgenda('search','Actividad (opcional)');
+  const actividad = selectorActividadGeneral(() => form.requestSubmit());
   const grupo = document.createElement('select');
   grupo.append(new Option('Todos los grupos',''));
   const etiquetaGrupo = document.createElement('label');
@@ -1537,12 +1781,13 @@ function mostrarBitacora(vista,destino) {
     estado.textContent = 'Buscando anotaciones…';
     mas.disabled = true;
     try {
-      const {filas,hayMas} = await api('generalBitacora',{destino,...filtros,pagina});
+      const {filas,hayMas,actividades} = await api('generalBitacora',{destino,...filtros,pagina});
       if (vista !== generation || token !== actual) return;
+      if (pagina === 0) actividad.opciones(actividades || []);
       for (const fila of filas) {
         const tarjeta = document.createElement('article');
         const titulo = document.createElement('h4');
-        titulo.textContent = `${dmy(fila.fecha)} · ${fila.grupo} · ${fila.actividad.replaceAll('-',' ')}`;
+        titulo.textContent = `${dmy(fila.fecha)} · ${fila.grupo} · ${fila.actividad}`;
         const autor = document.createElement('p');
         autor.textContent = [fila.autor,fila.hora && new Date(fila.hora).toLocaleTimeString('es-CL',{timeZone:'America/Santiago'})].filter(Boolean).join(' · ');
         const nota = document.createElement('p');
@@ -1567,10 +1812,12 @@ function mostrarBitacora(vista,destino) {
     lista.replaceChildren();
     mas.hidden = true;
     void cargar({fecha:inicio.campo.value,fechaHasta:fin.campo.value,grupoId:grupo.value,
-      autor:autor.campo.value,actividad:actividad.campo.value},0,++token);
+      autor:autor.campo.value,actividad:actividad.campo.value,actividadExacta:true},0,++token);
   });
   mas.onclick = () => { if (pendientes) void cargar(pendientes.filtros,pendientes.pagina,token); };
+  estiloPanelActividad(form, lista);
   $('resultado').replaceChildren(form,estado,lista,mas);
+  form.requestSubmit();
   api('generalGrupos',{destino}).then(({grupos})=>{
     if (vista !== generation) return;
     for (const g of grupos) grupo.append(new Option(`${g.fechaInicio ? 'Inicio '+dmy(g.fechaInicio) : 'Sin fecha de inicio'} · ${g.nombre}`,g.id));
