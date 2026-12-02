@@ -1494,7 +1494,9 @@ function mostrarContadorGeneral(vista, destino) {
     }
     estado.textContent = 'Cargando actividades…';
     try {
-      const datos = await api('generalHoy', { destino, fecha: desde, fechaHasta: hasta });
+      const datos = await api('generalHoy', {
+        destino, fecha: desde, fechaHasta: hasta, incluirDesgloseProgramado: true
+      });
       if (vista !== generation || actual !== solicitud) return;
       respuesta = { ...datos, desde, hasta };
       pintar();
