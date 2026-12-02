@@ -8648,18 +8648,21 @@ async function guardarRegistroActividad({
       if (!snapshot.exists()) throw new Error('El grupo ya no está disponible.');
       const anterior = getSavedAsistencia(snapshot.data(), fechaISO, actName) || {};
       const declaradaPorGeneral = anterior.origen === 'COORDINACION_GENERAL';
-      if (declaradaPorGeneral && pax !== null && pax !== Number(anterior.paxFinal)) {
+      const cambiaAsistencia = pax !== null && pax !== Number(anterior.paxFinal);
+      const esStaff = STAFF_EMAILS.has(String(usuario.email || '').trim().toLowerCase());
+      if (declaradaPorGeneral && cambiaAsistencia && !esStaff) {
         throw new Error('Coordinación General ya declaró la asistencia de esta actividad.');
       }
 
       const datos = { ...anterior, notas: nota };
-      if (!declaradaPorGeneral) {
+      if (!declaradaPorGeneral || (esStaff && cambiaAsistencia)) {
         datos.byUid = usuario.uid;
         datos.byEmail = String(usuario.email || '').toLowerCase();
         datos.updatedAt = serverTimestamp();
         if (pax !== null) {
           datos.paxFinal = pax;
-          if (pax !== Number(anterior.paxFinal)) {
+          if (cambiaAsistencia) {
+            if (esStaff) datos.origen = 'STAFF';
             delete datos.estudiantes;
             delete datos.adultos;
           }
@@ -10351,10 +10354,6 @@ async function findServicio(
     rutas.push(
       [
         'Servicios',
-        destinoNormalizado,
-        'Listado'
-      ],
-      [
         destinoNormalizado,
         'Listado'
       ]
