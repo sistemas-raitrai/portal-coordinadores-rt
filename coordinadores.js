@@ -1278,7 +1278,7 @@ function _safeNum(x){ const n = Number(x||0); return isFinite(n) ? n : 0; }
 
 // Días inclusivos (ej: 1–5 = 5 días). Acepta 'YYYY-MM-DD' o Date.
 function daysBetweenInclusive(a,b){
-  const toD = (v)=> (v instanceof Date) ? v : new Date(String(v));
+  const toD = v => v instanceof Date ? v : v?.toDate?.() || new Date(String(v));
   const d1 = toD(a), d2 = toD(b);
   if (isNaN(d1) || isNaN(d2)) return 0;
   const ONE = 24*60*60*1000;
@@ -13954,7 +13954,7 @@ async function renderFinanzas(g, pane){
   const qNorm = norm(state.groupQ||'');
 
   const honorariosPendientes = llamarApiPerfil('myHonorariosContratoGet', {
-    grupoId: g.id
+    coordinadorId:coordinadorCierreActual(),grupoId:g.id,incluirAbonos:true
   }).catch(() => ({estado:'error'}));
 
   const honorariosContrato = await honorariosPendientes;
@@ -13986,8 +13986,11 @@ async function renderFinanzas(g, pane){
   });
 
   // 2) Totales por moneda (sin conversión)
-  const totAb = totalesPorMoneda(abonos);       // {CLP,USD,BRL,ARS}
-  const totGa = totalesPorMoneda(gastosAprob);  // {CLP,USD,BRL,ARS}
+  const abonosRecibidos = honorariosContrato.abonosRendicion?.map(x=>({...x,valor:x.monto})) ||
+    abonos.filter(x=>!['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(String(x.estado||'').trim().toUpperCase()) &&
+      (x.autoCalc!==true || x.locked===true || String(x.estado||'').trim().toUpperCase()==='FINALIZADO'));
+  const totAb = totalesPorMoneda(abonosRecibidos);
+  const totGa = totalesPorMoneda(gastosAprob.map(x=>({...x,valor:x.montoAprobado ?? x.valor})));  // {CLP,USD,BRL,ARS}
 
   const totGaRegistrados = totalesPorMoneda(gastosRegistrados);
 
@@ -14379,7 +14382,7 @@ async function renderFinanzas(g, pane){
     if (datosTransf) datosTransf.style.display = needTransfCLP ? '' : 'none';
   
     // Flags previos (persistidos)
-    const sumPrevOkBoleta  = !!sumPrev?.boleta?.uploaded;
+    const sumPrevOkBoleta  = !!(sumPrev?.boleta?.uploaded || sumPrev?.revisionDocs?.boleta?.respaldo);
     const sumPrevOkTransf  = !!sumPrev?.transfer?.done;
     const sumPrevOkCashUsd = !!sumPrev?.cashUsd?.done;
   
@@ -14410,31 +14413,37 @@ async function renderFinanzas(g, pane){
         : 'según contrato firmado';
       hints.push(`• MONTO BRUTO DE BOLETA: CLP ${fmtCL(totalBruto)} (${detalle}).`);
     } else if (honorariosContrato.estado === 'no_aplica') {
-      hints.push('• HONORARIOS CONTRACTUALES: contrato marcado como No aplica.');
+      const dias = daysBetweenInclusive(g.fechaInicio || g.fechaInicioViaje,g.fechaFin || g.fechaFinViaje);
+      hints.push(dias > 0
+        ? `• BRUTO SUGERIDO PARA LA BOLETA: CLP ${fmtCL(dias*73000)} (${dias} días × $73.000). Operaciones puede ajustar el monto en Rendiciones.`
+        : '• BRUTO SUGERIDO PENDIENTE: faltan las fechas del viaje.');
     } else {
       hints.push('• MONTO BRUTO DE BOLETA: sin monto contractual confirmado. Consulta a Operaciones.');
     }
     if (!boletaOk) hints.push('• FALTA SUBIR BOLETA DEL SII.');
+    if (honorariosContrato.abonosSinAsignar) hints.push('• HAY ABONOS POR IDENTIFICAR. EL SALDO ES PARCIAL.');
     if (!sinPendientes) {
       hints.push('• FALTAN GASTOS POR REVISAR. EL MONTO A DEVOLVER SE MOSTRARÁ CUANDO TERMINE LA REVISIÓN.');
     }
     if (!brlOk) hints.push('• BRL DEBE QUEDAR EN 0.');
     if (!arsOk) hints.push('• ARS DEBE QUEDAR EN 0.');
     // Mostrar SALDO por moneda (monto a devolver a la empresa) con instrucciones si falta marcar/cargar
-    const saldoEmpresaCLP = needTransfCLP ? Math.max(0, Number(saldos.CLP||0)) : 0;
-    const saldoEmpresaUSD = needCashUSD   ? Math.max(0, Number(saldos.USD||0)) : 0;
+    const saldoEmpresaCLP = Math.max(0,Number(saldos.CLP||0)-Number(sumPrev.transfer?.monto||0));
+    const saldoEmpresaUSD = Math.max(0,Number(saldos.USD||0)-Number(sumPrev.cashUsd?.monto||0));
     
-    if (needTransfCLP){
-      // Mostramos siempre el saldo CLP a devolver; si aún no está ok, agregamos la instrucción
-      hints.push(`• SALDO CLP A DEVOLVER: CLP ${fmtCL(saldoEmpresaCLP)}${sumPrevOkTransf ? '' : ' — marca “TRANSFERENCIA REALIZADA (CLP)” y sube comprobante.'}`);
-    }
-    
-    if (needCashUSD){
-      // Mostramos siempre el saldo USD a devolver; si aún no está ok, agregamos la instrucción
-      hints.push(`• SALDO USD A DEVOLVER: USD ${fmtCL(saldoEmpresaUSD)}${okCash ? '' : ' — marca “EFECTIVO DEVUELTO (USD)” y sube constancia.'}`);
+    if (sinPendientes) {
+      for (const [moneda,registro,pendiente,necesita] of [
+        ['CLP',sumPrev.transfer,saldoEmpresaCLP,needTransfCLP],
+        ['USD',sumPrev.cashUsd,saldoEmpresaUSD,needCashUSD]
+      ]) {
+        if (registro?.done && !registro.monto) {
+          hints.push(`• ${moneda}: HAY UN COMPROBANTE DE DEVOLUCIÓN. EL MONTO ESTÁ POR VERIFICAR.`);
+        } else if (pendiente > 0 || necesita || registro?.monto) {
+          hints.push(`• PENDIENTE POR DEVOLVER: ${moneda} ${fmtCL(pendiente)}.`);
+        }
+      }
     }
 
-  
     const h = cierre.querySelector('#finHints');
     h.innerHTML = hints.length ? `<div class="muted">${hints.join('<br>')}</div>` : '<div class="muted">TODO LISTO PARA CERRAR.</div>';
   }
@@ -14675,6 +14684,7 @@ async function renderFinanzas(g, pane){
 
       const aprobadosActuales = totalesPorMoneda(
         actuales.filter(gasto => estadoGastoParaFinanzas(gasto) === 'APROBADO')
+          .map(x=>({...x,valor:x.montoAprobado ?? x.valor}))
       );
 
       if (Object.keys(totGa).some(moneda => totGa[moneda] !== aprobadosActuales[moneda])) {
@@ -14692,7 +14702,7 @@ async function renderFinanzas(g, pane){
     const needCash   = (saldos.USD || 0) > 0;
     const brlOk      = isZero(saldos.BRL);
     const arsOk      = isZero(saldos.ARS);
-    const boletaOk   = !!sumPrev?.boleta?.uploaded;
+    const boletaOk   = !!(sumPrev?.boleta?.uploaded || sumPrev?.revisionDocs?.boleta?.respaldo);
   
     if (!boletaOk){ alert('Debes subir boleta para cerrar.'); return; }
     if (!brlOk || !arsOk){ alert('BRL y ARS deben quedar en 0 para cerrar.'); return; }
