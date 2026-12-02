@@ -27,6 +27,7 @@ const labels = {
 
 let account, access, section;
 let vistaCoordinadorId = '';
+let puedeVerOperacionPropia = false;
 let cambiosVistaEnCurso = 0;
 const edicionesStaff = new Map();
 let generation = 0;
@@ -1317,6 +1318,13 @@ async function cargarVistaGeneral() {
   botonPerfil.textContent = vistaCoordinadorId ? 'Ver ficha' : 'Mi perfil';
   botonPerfil.hidden = true;
 
+  if (!encabezadoStaff.hidden && !vistaCoordinadorId && !puedeVerOperacionPropia) {
+    $('estado').textContent = selectorStaff.options.length > 1
+      ? 'Selecciona al coordinador general, asistente o monitor que quieres ver.'
+      : 'No hay perfiles operativos activos para seleccionar.';
+    return;
+  }
+
   $('estado').textContent = 'Consultando asignaciones…';
   try {
     const permisos = await api('generalAcceso');
@@ -1351,6 +1359,7 @@ onAuthStateChanged(auth, async user => {
   if (panelPerfil.open) panelPerfil.close();
   account = user;
   vistaCoordinadorId = '';
+  puedeVerOperacionPropia = false;
   edicionesStaff.clear();
   encabezadoStaff.hidden = true;
   selectorStaff.replaceChildren();
@@ -1365,8 +1374,13 @@ onAuthStateChanged(auth, async user => {
   try {
     const permisos = await api('generalStaffPerfiles');
     if (request !== generation) return;
+    if (permisos.verificarCorreoStaff) {
+      $('estado').textContent = 'Verifica el correo de tu cuenta de staff en Firebase Auth y vuelve a iniciar sesión.';
+      return;
+    }
     if (permisos.staff) {
-      selectorStaff.append(new Option('Mi operación o seleccionar una persona', ''));
+      puedeVerOperacionPropia = permisos.puedeVerOperacionPropia === true;
+      selectorStaff.append(new Option(puedeVerOperacionPropia ? 'Mi operación' : 'Selecciona una persona', ''));
       for (const perfil of permisos.perfiles) {
         selectorStaff.append(new Option(perfil.nombre + ' · ' + perfil.rol, perfil.id));
       }
@@ -1375,7 +1389,8 @@ onAuthStateChanged(auth, async user => {
     }
   } catch (error) {
     if (request !== generation) return;
-    console.warn('No se pudo consultar el selector de staff', error.message);
+    $('estado').textContent = 'No se pudo consultar el acceso a Coordinación General. ' + error.message;
+    return;
   }
   await cargarVistaGeneral();
 });
