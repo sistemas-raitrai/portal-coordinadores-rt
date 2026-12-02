@@ -14006,7 +14006,7 @@ async function renderFinanzas(g, pane){
   const totAb = totalesPorMoneda(abonosRecibidos);
   const totGa = totalesPorMoneda(gastosAprob.map(x=>({...x,valor:x.montoAprobado ?? x.valor})));  // {CLP,USD,BRL,ARS}
 
-  const totGaRegistrados = totalesPorMoneda(gastosRegistrados || []);
+  const totGaRegistrados = totalesPorMoneda((gastosRegistrados || []).filter(gasto => estadoGastoParaFinanzas(gasto) !== 'RECHAZADO'));
 
   const saldosOperativos = {
     CLP: totAb.CLP - totGaRegistrados.CLP,
@@ -14412,16 +14412,14 @@ async function renderFinanzas(g, pane){
   
     // Flags previos (persistidos)
     const sumPrevOkBoleta  = !!(sumPrev?.boleta?.uploaded || sumPrev?.revisionDocs?.boleta?.respaldo);
-    const sumPrevOkCashUsd = !!sumPrev?.cashUsd?.done;
   
     // Checks UI actuales
-    const okCash = !needCashUSD || (sumPrevOkCashUsd && Boolean(sumPrev.cashUsd?.comprobanteUrl));
   
   
     // Condiciones para habilitar
     const brlOk = brlZero, arsOk = arsZero;                // BRL y ARS deben ser 0 exacto
     const boletaOk = sumPrevOkBoleta;                      // boleta subida
-    const listo = sinPendientes && brlOk && arsOk && boletaOk && okCash;
+    const listo = sinPendientes && brlOk && arsOk && boletaOk;
   
     const btn = cierre.querySelector('#btnCloseFin');
     if (btn) {
@@ -14476,7 +14474,7 @@ async function renderFinanzas(g, pane){
         } else if (monto > 0) {
           hints.push(moneda === 'CLP'
             ? '• TRANSFIERE EL MONTO INDICADO Y SUBE EL COMPROBANTE. SI AÚN NO DEVOLVISTE, PUEDES ENVIAR EL CIERRE CON LA DEVOLUCIÓN PENDIENTE.'
-            : '• SUBE UNA FOTO DE LOS BILLETES A DEVOLVER. AUDITORÍA CONFIRMARÁ LA RECEPCIÓN.');
+            : '• SI DEVOLVISTE DÓLARES, SUBE UNA FOTO Y REGISTRA EL MONTO. PUEDES ENVIAR EL CIERRE CON SALDO USD PENDIENTE PARA REVISIÓN.');
         }
       }
     }
@@ -14742,9 +14740,7 @@ async function renderFinanzas(g, pane){
     if (!boletaOk){ alert('Debes subir boleta para cerrar.'); return; }
     if (!brlOk || !arsOk){ alert('BRL y ARS deben quedar en 0 para cerrar.'); return; }
     if (needTransf && !sumPrev?.transfer?.comprobanteUrl && !confirm('Hay un saldo CLP por devolver. ¿Enviar a Rendición para revisión y eventual descuento de honorarios?')) return;
-    if (needCash && !sumPrev?.cashUsd?.comprobanteUrl) {
-      alert('Debes subir una foto de los billetes en USD.'); return;
-    }
+    if (needCash && !sumPrev?.cashUsd?.comprobanteUrl && !confirm('¿Enviar el cierre con saldo USD pendiente para revisión de Administración?')) return;
 
     await closeFinanzas(g, { CLP: montoDevolucionCLP, USD: montoDevolucionUSD });
     await renderFinanzas(g, pane); // refresca modal
@@ -14939,6 +14935,7 @@ async function loadGastosList(g, box, coordId, paneRef){
   // totales por moneda (solo para la línea TOTAL de la tabla)
   const tot = { CLP:0, USD:0, BRL:0, ARS:0 };
   for (const x of list){
+    if (estadoGastoParaFinanzas(x) === 'RECHAZADO') continue;
     const m = String(x.moneda||'').toUpperCase();
     if (m && m in tot) tot[m] += Number(x.valor||0);
   }
