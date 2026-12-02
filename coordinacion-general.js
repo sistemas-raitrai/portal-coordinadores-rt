@@ -26,6 +26,9 @@ const labels = {
 };
 
 let account, access, section;
+let vistaCoordinadorId = '';
+let cambiosVistaEnCurso = 0;
+const edicionesStaff = new Map();
 let generation = 0;
 let detenerPulseras = () => {};
 
@@ -36,27 +39,53 @@ function nuevaVista() {
 }
 
 async function api(action, data = {}) {
-  const token = await account.getIdToken();
-  const response = await fetch(API, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-    body: JSON.stringify({ action, data, requestId: crypto.randomUUID() })
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.ok) {
-    throw new Error(result.error || 'No se pudo consultar Coordinación General.');
+  const usuario = account;
+  const vista = vistaCoordinadorId;
+  const vistaActual = generation;
+  const destinoVista = vista ? $('destino').value : '';
+  const escritura = /Guardar|Crear|Subir|Confirmar|Resolver|Enviar|Marcar|Asistencia|^generalVoucherLote$|^my(?:Profile|Asset)Save$/.test(action);
+  if (vista && escritura) cambiosVistaEnCurso++;
+  try {
+    const token = await usuario.getIdToken();
+    if (usuario !== account || vista !== vistaCoordinadorId) throw new Error('La vista cambió. Abre el módulo nuevamente.');
+    const response = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ action, data: vista ? { destino: destinoVista, ...data } : data,
+        requestId: crypto.randomUUID(), ...(vista ? { vistaCoordinadorId: vista } : {}) })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || 'No se pudo consultar Coordinación General.');
+    if (vista && escritura && vistaActual === generation) {
+      for (const campo of edicionesStaff.keys()) {
+        const tarjeta = campo.closest('[data-voucher-grupo]');
+        if (action === 'generalVoucherAsistencia' && tarjeta?.dataset.voucherGrupo === data.grupoId &&
+            tarjeta.dataset.voucherActividad === data.actividad &&
+            ['estudiantes','adultos','observaciones'].includes(campo.name) &&
+            String(data[campo.name] ?? '') === campo.value) edicionesStaff.set(campo, campo.value);
+        if (action === 'generalVoucherEnviar' && tarjeta?.dataset.voucherGrupo === data.grupoId &&
+            tarjeta.dataset.voucherActividad === data.actividad &&
+            ['destinatario','asunto','mensaje'].includes(campo.name) &&
+            String(data[campo.name] ?? '') === campo.value) edicionesStaff.set(campo, campo.value);
+      }
+    }
+    return result;
+  } finally {
+    if (vista && escritura) cambiosVistaEnCurso--;
   }
-  return result;
 }
 
 async function apiPasajeros(accion, datos) {
+  const vista = vistaCoordinadorId;
+  const usuario = account;
   const token = await account.getIdToken();
+  if (usuario !== account || vista !== vistaCoordinadorId) throw new Error('La vista cambió.');
   const respuesta = await fetch(
     'https://southamerica-west1-sist-op-rt.cloudfunctions.net/consultarPulseraPublica',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-      body: JSON.stringify({ accion, ...datos })
+      body: JSON.stringify({ accion, ...datos, ...(vista ? { vistaCoordinadorId: vista } : {}) })
     }
   );
   const resultado = await respuesta.json().catch(() => ({}));
@@ -557,7 +586,7 @@ async function cargarPasajeros() {
 
 function remember(value) {
   try {
-    const key = 'rt-general-destino-' + account.uid;
+    const key = 'rt-general-destino-' + account.uid + (vistaCoordinadorId ? '-' + vistaCoordinadorId : '');
     if (value !== undefined) localStorage.setItem(key, value);
     return localStorage.getItem(key);
   } catch {
@@ -626,7 +655,15 @@ async function openModule() {
   }
   const vistas = { comidas: mostrarComidasDestino, hoteles: mostrarHoteles, documentos: mostrarDocumentos, caja: mostrarCaja };
   if (vistas[section]) {
-    void vistas[section]({ api, destino: destination().id, panel: $('resultado'), vigente: () => request === generation });
+    const vista = vistaCoordinadorId;
+    const usuario = account;
+    const apiModulo = (action, data) => {
+      if (vista !== vistaCoordinadorId || usuario !== account || request !== generation) {
+        return Promise.reject(new Error('La vista cambió. Abre el módulo nuevamente.'));
+      }
+      return api(action, data);
+    };
+    void vistas[section]({ api: apiModulo, destino: destination().id, panel: $('resultado'), vigente: () => request === generation });
     return;
   }
   if (!['itinerario', 'nomina', 'nfc', 'comidas', 'renuncia'].includes(section)) {
@@ -1226,26 +1263,70 @@ salir.addEventListener('click', async () => {
   catch { $('estado').textContent = 'No se pudo cerrar la sesión. Intenta nuevamente.'; }
 });
 
-onAuthStateChanged(auth, async user => {
+const encabezadoStaff = document.createElement('div');
+encabezadoStaff.hidden = true;
+const etiquetaStaff = document.createElement('label');
+etiquetaStaff.textContent = 'Ver portal de';
+const selectorStaff = document.createElement('select');
+selectorStaff.id = 'cg-vista-staff';
+etiquetaStaff.htmlFor = selectorStaff.id;
+const estadoStaff = document.createElement('p');
+estadoStaff.setAttribute('role', 'status');
+encabezadoStaff.append(etiquetaStaff, selectorStaff, estadoStaff);
+document.querySelector('main header').insertBefore(encabezadoStaff, botonPerfil);
+
+const valorEdicionStaff = campo => campo.type === 'file'
+  ? [...campo.files].map(archivo => archivo.name + ':' + archivo.size).join('|')
+  : ['checkbox','radio'].includes(campo.type) ? String(campo.checked) : campo.value;
+
+$('resultado').addEventListener('focusin', event => {
+  const campo = event.target;
+  if (!vistaCoordinadorId || !campo.matches?.('input,textarea,select')) return;
+  const form = campo.closest('form');
+  if (form && !form.matches('.cg-filtros-actividad') && !edicionesStaff.has(campo)) {
+    edicionesStaff.set(campo, valorEdicionStaff(campo));
+  }
+});
+function hayEdicionesStaff() {
+  return [...edicionesStaff].some(([campo, valor]) => campo.isConnected && valorEdicionStaff(campo) !== valor);
+}
+
+selectorStaff.addEventListener('change', async () => {
+  const seleccion = selectorStaff.value;
+  if (cambiosVistaEnCurso) {
+    selectorStaff.value = vistaCoordinadorId;
+    estadoStaff.textContent = 'Espera a que termine el cambio en curso.';
+    return;
+  }
+  if (hayEdicionesStaff() && !confirm('Hay cambios sin guardar. ¿Cambiar de persona y descartar esos cambios?')) {
+    selectorStaff.value = vistaCoordinadorId;
+    return;
+  }
+  estadoStaff.textContent = '';
+  edicionesStaff.clear();
+  vistaCoordinadorId = seleccion;
+  await cargarVistaGeneral();
+});
+
+async function cargarVistaGeneral() {
   const request = nuevaVista();
   $('portal').hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
-  account = user;
-  botonPerfil.hidden = !user;
-  ingreso.hidden = !!user;
-  salir.hidden = !user;
-  if (!user) {
-    $('estado').textContent = 'Inicia sesión para entrar a Coordinación General.';
-    return;
-  }
+  botonPerfil.textContent = vistaCoordinadorId ? 'Ver ficha' : 'Mi perfil';
+  botonPerfil.hidden = true;
+
   $('estado').textContent = 'Consultando asignaciones…';
   try {
-    access = await api('generalAcceso');
+    const permisos = await api('generalAcceso');
     if (request !== generation) return;
+    access = permisos;
     const { destinos } = access;
-    $('perfil').textContent = access.perfil;
+    $('perfil').textContent = vistaCoordinadorId
+      ? 'Viendo el portal de ' + access.nombreVista + ' · ' + access.perfil
+      : access.perfil;
+    botonPerfil.hidden = false;
     $('estado').textContent = destinos.length ? '' : 'No tienes asignaciones habilitadas.';
     if (!destinos.length) return;
     const saved = remember();
@@ -1257,8 +1338,46 @@ onAuthStateChanged(auth, async user => {
     $('portal').hidden = false;
     renderMenu();
   } catch (error) {
-    if (request === generation) $('estado').textContent = error.message;
+    if (request === generation) $('estado').textContent = !vistaCoordinadorId && !encabezadoStaff.hidden
+      ? 'Selecciona al coordinador, asistente o monitor que quieres ver.' : error.message;
   }
+}
+
+onAuthStateChanged(auth, async user => {
+  const request = nuevaVista();
+  $('portal').hidden = true;
+  $('resultado').replaceChildren();
+  $('perfil').textContent = '';
+  if (panelPerfil.open) panelPerfil.close();
+  account = user;
+  vistaCoordinadorId = '';
+  edicionesStaff.clear();
+  encabezadoStaff.hidden = true;
+  selectorStaff.replaceChildren();
+  botonPerfil.hidden = true;
+  ingreso.hidden = !!user;
+  salir.hidden = !user;
+  if (!user) {
+    $('estado').textContent = 'Inicia sesión para entrar a Coordinación General.';
+    return;
+  }
+  $('estado').textContent = 'Consultando asignaciones…';
+  try {
+    const permisos = await api('generalStaffPerfiles');
+    if (request !== generation) return;
+    if (permisos.staff) {
+      selectorStaff.append(new Option('Mi operación o seleccionar una persona', ''));
+      for (const perfil of permisos.perfiles) {
+        selectorStaff.append(new Option(perfil.nombre + ' · ' + perfil.rol, perfil.id));
+      }
+      estadoStaff.textContent = permisos.perfiles.length ? '' : 'No hay perfiles operativos activos.';
+      encabezadoStaff.hidden = false;
+    }
+  } catch (error) {
+    if (request !== generation) return;
+    console.warn('No se pudo consultar el selector de staff', error.message);
+  }
+  await cargarVistaGeneral();
 });
 
 async function abrirGrabadorNfc() {
@@ -2407,13 +2526,15 @@ function crearFormularioDatosPerfil(perfil) {
 
 async function renderPerfilPortal(panel) {
   panel.textContent = 'Cargando perfil…';
+  const vista = vistaCoordinadorId;
 
   try {
     const { perfil } = await llamarApiPerfil('myProfileGet');
+    if (vista !== vistaCoordinadorId || !panelPerfil.open) return;
     panel.replaceChildren();
 
     const titulo = document.createElement('h3');
-    titulo.textContent = 'Mi perfil';
+    titulo.textContent = vista ? perfil.nombre || 'Ficha seleccionada' : 'Mi perfil';
     panel.append(titulo, crearFormularioDatosPerfil(perfil));
 
     const documentos = document.createElement('h3');
@@ -2423,8 +2544,14 @@ async function renderPerfilPortal(panel) {
     for (const [tipo, nombre] of RT_DOCUMENTOS_PERFIL) {
       panel.append(crearDocumentoPerfil(perfil, tipo, nombre));
     }
+    if (vista) {
+      for (const campo of panel.querySelectorAll('input,select,textarea,button[type=submit]')) {
+        campo.disabled = true;
+        if (campo.type === 'submit' || campo.type === 'file') campo.hidden = true;
+      }
+    }
 
   } catch (error) {
-    panel.textContent = error.message;
+    if (vista === vistaCoordinadorId && panelPerfil.open) panel.textContent = error.message;
   }
 }
