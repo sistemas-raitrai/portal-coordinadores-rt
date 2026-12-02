@@ -13090,21 +13090,32 @@ async function sumCLPByMoneda(montos, tasasOpt){
 // PIN para desbloquear abonos confirmados
 const ABONO_UNLOCK_PIN = '2025';
 
-async function loadAbonos(gid){
+async function loadAbonos(gid, abonosRendicion = []){
+  const confirmados = new Map(abonosRendicion.map(item => [String(item.id), item]));
   // ojo: aquí debe usarse gid (parámetro), no g.id
   const qs = await getDocs(collection(db,'grupos', gid, 'finanzas_abonos'));
   const list = [];
   const cid = coordinadorCierreActual();
   qs.forEach(d => {
     const dato = d.data() || {};
-    if (cid ? dato.coordinadorId === cid : state.is) list.push({id:d.id, ...dato});
+    const rendicion = confirmados.get(d.id);
+    if (cid ? dato.coordinadorId === cid || (!dato.coordinadorId && Boolean(rendicion)) : state.is) {
+      list.push({ ...dato, id:d.id,
+        ...(rendicion ? { asunto: dato.asunto || rendicion.asunto, valor: rendicion.monto ?? dato.valor } : {})
+      });
+      confirmados.delete(d.id);
+    }
   });
+  for (const item of confirmados.values()) {
+    list.push({ ...item, coordinadorId: cid, valor: item.monto, soloConsulta: true });
+  }
   list.sort((a,b)=> String(b.fecha||'').localeCompare(String(a.fecha||'')));
   return list;
 }
 
 async function saveAbono(gid, abono){
-  const cid = coordinadorCierreActual();
+  if (!state.is) throw new Error('Solo el staff puede guardar abonos.');
+  const cid = String(abono?.coordinadorId || coordinadorCierreActual()).trim();
   if (!cid) throw new Error('Selecciona el coordinador que recibió el abono.');
   // separa la id y limpia undefined del resto de campos
   const { id, ...raw } = abono || {};
@@ -13945,36 +13956,37 @@ async function cargarAbonosSugeridos(g) {
 }
 
 async function renderFinanzas(g, pane){
-  if (!coordinadorCierreActual()) {
+  const cid = coordinadorCierreActual();
+  const vistaTodos = state.is && !cid;
+  if (!cid && !vistaTodos) {
     pane.textContent = 'Selecciona un coordinador para ver sus finanzas.';
     return 0;
   }
   pane.innerHTML='<div class="muted">CARGANDO…</div>';
   const qNorm = norm(state.groupQ||'');
 
-  const honorariosPendientes = llamarApiPerfil('myHonorariosContratoGet', {
-    coordinadorId:coordinadorCierreActual(),grupoId:g.id,incluirAbonos:true
+  const honorariosPendientes = vistaTodos ? Promise.resolve({}) : llamarApiPerfil('myHonorariosContratoGet', {
+    coordinadorId:cid,grupoId:g.id,incluirAbonos:true
   }).catch(() => ({estado:'error'}));
 
   const honorariosContrato = await honorariosPendientes;
 
   // 1) Carga abonos y gastos APROBADOS (base)
-  let abonos = await loadAbonos(g.id);
+  const abonos = await loadAbonos(g.id, honorariosContrato.abonosRendicion || []);
   let gastosRegistrados;
 
   try {
-    gastosRegistrados = await loadGastosParaFinanzas(g.id);
+    gastosRegistrados = vistaTodos ? [] : await loadGastosParaFinanzas(g.id);
   } catch (error) {
     console.error('[FINANZAS] No se pudieron cargar los gastos', error);
-    pane.textContent = 'No se pudieron cargar los gastos. Vuelve a abrir el viaje.';
-    return 0;
+    gastosRegistrados = null;
   }
 
-  const gastosAprob = gastosRegistrados.filter(
+  const gastosAprob = (gastosRegistrados || []).filter(
     gasto => estadoGastoParaFinanzas(gasto) === 'APROBADO'
   );
 
-  const hayPendientes = gastosRegistrados.some(gasto =>
+  const hayPendientes = (gastosRegistrados || []).some(gasto =>
     ['PENDIENTE', 'GUARDADO'].includes(estadoGastoParaFinanzas(gasto))
   );
 
@@ -13985,13 +13997,15 @@ async function renderFinanzas(g, pane){
   });
 
   // 2) Totales por moneda (sin conversión)
-  const abonosRecibidos = honorariosContrato.abonosRendicion?.map(x=>({...x,valor:x.monto})) ||
-    abonos.filter(x=>!['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(String(x.estado||'').trim().toUpperCase()) &&
-      (x.autoCalc!==true || x.locked===true || String(x.estado||'').trim().toUpperCase()==='FINALIZADO'));
+  const abonosRecibidos = abonos.filter(abono => {
+    const estado = String(abono.estado || '').trim().toUpperCase();
+    return !['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(estado) &&
+      (abono.autoCalc !== true || abono.locked === true || estado === 'FINALIZADO');
+  });
   const totAb = totalesPorMoneda(abonosRecibidos);
   const totGa = totalesPorMoneda(gastosAprob.map(x=>({...x,valor:x.montoAprobado ?? x.valor})));  // {CLP,USD,BRL,ARS}
 
-  const totGaRegistrados = totalesPorMoneda(gastosRegistrados);
+  const totGaRegistrados = totalesPorMoneda(gastosRegistrados || []);
 
   const saldosOperativos = {
     CLP: totAb.CLP - totGaRegistrados.CLP,
@@ -14030,7 +14044,7 @@ async function renderFinanzas(g, pane){
       </div>
     </div>
   `;
-  wrap.appendChild(resum);
+  if (!vistaTodos && gastosRegistrados) wrap.appendChild(resum);
 
   // ABONOS (STAFF edita)
   const boxAb=document.createElement('div'); boxAb.className='act';
@@ -14039,9 +14053,11 @@ async function renderFinanzas(g, pane){
       ${state.is ? `
         <div class="rowflex" style="margin:.4rem 0;gap:.4rem;flex-wrap:wrap">
           <button id="btnNewAbono"         class="btn ok">NUEVO ABONO</button>
+          ${vistaTodos ? '' : `
           <button id="btnReloadAbonosAuto" class="btn sec">CARGAR SUGERIDOS</button>
-          <button id="btnResetAbonosAuto"  class="btn warn">RESET AUTO</button>
+          <button id="btnResetAbonosAuto" class="btn warn">RESET AUTO</button>`}
         </div>` : ''}
+      ${vistaTodos ? '<p class="meta">Selecciona un coordinador para ver su resumen y cierre financiero.</p>' : ''}
       <div id="abonosList" style="display:grid;gap:.4rem"></div>
     `;
     wrap.appendChild(boxAb);
@@ -14057,13 +14073,16 @@ async function renderFinanzas(g, pane){
     items.forEach(a=>{
       const card = document.createElement('div');
       card.className = 'card';
+      const editable = state.is && !a.soloConsulta;
+      const nombreCoord = state.coordinadores.find(c => c.id === a.coordinadorId)?.nombre ||
+        a.coordinadorId || 'Pendiente de asignación';
 
       card.innerHTML = `
         <div class="meta" style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap">
           <div>
-            <strong>${(a.asunto||'ABONO').toString().toUpperCase()}</strong>
+            <strong>${escapeHTMLServicio(String(a.asunto || a.detalle || a.concepto || 'Abono'))}</strong>
           </div>
-          ${state.is ? `
+          ${editable && (a.coordinadorId || cid) ? `
             <button
               class="btn sec btnLock"
               title="${a.locked ? 'Desbloquear abono (requiere clave)' : 'Marcar como confirmado / bloquear'}"
@@ -14072,20 +14091,21 @@ async function renderFinanzas(g, pane){
             </button>
           ` : ''}
         </div>
+        ${vistaTodos ? `<div class="meta">RECIBIÓ: ${escapeHTMLServicio(nombreCoord)}</div>` : ''}
         <div class="meta">
           FECHA: ${dmy(a.fecha||'')}
         </div>
         <div class="meta">
-          MONEDA/VALOR: ${(a.moneda||'CLP').toUpperCase()} ${fmtCL(a.valor||0)}
+          MONEDA/VALOR: ${escapeHTMLServicio(String(a.moneda || 'CLP').toUpperCase())} ${fmtCL(a.valor||0)}
         </div>
         <div class="meta">
-          MEDIO: ${(a.medio||'').toString().toUpperCase()}
+          MEDIO: ${escapeHTMLServicio(String(a.medio || '—'))}
         </div>
         ${a.comentarios
-          ? `<div class="meta" style="white-space:pre-wrap">${(a.comentarios||'').toString().toUpperCase()}</div>`
+          ? `<div class="meta" style="white-space:pre-wrap">${escapeHTMLServicio(String(a.comentarios || ''))}</div>`
           : ''
         }
-        ${(state.is && !a.locked) ? `
+        ${(editable && !a.locked) ? `
           <div class="rowflex" style="margin-top:.4rem;gap:.4rem;flex-wrap:wrap">
             <button class="btn sec btnEdit">EDITAR</button>
             <button class="btn warn btnDel">ELIMINAR</button>
@@ -14093,7 +14113,7 @@ async function renderFinanzas(g, pane){
         }
       `;
 
-      if (state.is){
+      if (editable){
         const bLock = card.querySelector('.btnLock');
         if (bLock) bLock.onclick = async ()=>{
           try{
@@ -14113,7 +14133,7 @@ async function renderFinanzas(g, pane){
               await saveAbono(g.id, { ...a, locked:false });
               a.locked = false;
             }
-            renderAbonosList(items);
+            await renderFinanzas(g, pane);
           }catch(e){
             console.error(e);
             alert('No se pudo actualizar el estado de bloqueo de este abono.');
@@ -14125,8 +14145,7 @@ async function renderFinanzas(g, pane){
           const bE = card.querySelector('.btnEdit');
           if (bE) bE.onclick = async ()=>{
             await openAbonoEditor(g, a, (updated)=>{
-              Object.assign(a, updated);
-              renderAbonosList(items);
+              void renderFinanzas(g, pane);
             });
           };
 
@@ -14203,6 +14222,14 @@ async function renderFinanzas(g, pane){
     };
   }
   renderAbonosList(abonos);
+  if (vistaTodos || !gastosRegistrados) {
+    if (!gastosRegistrados) {
+      const aviso = document.createElement('p');
+      aviso.textContent = 'No se pudieron cargar los gastos del viaje.';
+      wrap.appendChild(aviso);
+    }
+    return 0;
+  }
 
 
   // GASTOS
@@ -14742,7 +14769,18 @@ async function renderFinanzas(g, pane){
 
 // -------- Modal editor de ABONO (STAFF) ----------
 async function openAbonoEditor(g, abono, onSaved){
+  if (!state.is) return;
   const isEdit = !!abono;
+  const preseleccion = abono?.coordinadorId || coordinadorCierreActual();
+  const elegibles = new Set(coordDocIdsOf(g));
+  if (preseleccion) elegibles.add(preseleccion);
+  const asignados = [...elegibles].map(id => ({
+    id, nombre: state.coordinadores.find(c => c.id === id)?.nombre || id
+  })).sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
+  if (!asignados.length) {
+    alert('Este grupo todavía no tiene un coordinador asignado.');
+    return;
+  }
   const back  = document.getElementById('modalBack');
   const title = document.getElementById('modalTitle');
   const body  = document.getElementById('modalBody');
@@ -14759,8 +14797,14 @@ async function openAbonoEditor(g, abono, onSaved){
   };
 
   body.innerHTML = `
+    <label class="meta">COORDINADOR QUE RECIBIÓ EL ABONO
+      <select id="abCoord" required ${isEdit && seed.coordinadorId ? 'disabled' : ''}>
+        <option value="">Selecciona un coordinador</option>
+        ${asignados.map(item => `<option value="${escapeHTMLServicio(item.id)}"${item.id === preseleccion ? ' selected' : ''}>${escapeHTMLServicio(item.nombre)}</option>`).join('')}
+      </select>
+    </label>
     <div class="rowflex" style="gap:.5rem;flex-wrap:wrap">
-      <input id="abAsunto" type="text" placeholder="ASUNTO" value="${(seed.asunto||'')}"/>
+      <input id="abAsunto" type="text" placeholder="ASUNTO" value="${escapeHTMLServicio(seed.asunto || seed.detalle || seed.concepto || '')}"/>
       <select id="abMon">
         <option value="CLP"${seed.moneda==='CLP'?' selected':''}>CLP</option>
         <option value="USD"${seed.moneda==='USD'?' selected':''}>USD</option>
@@ -14769,10 +14813,10 @@ async function openAbonoEditor(g, abono, onSaved){
       </select>
       <input id="abVal" type="number" min="0" inputmode="numeric" placeholder="VALOR" value="${seed.valor||''}"/>
       <input id="abFec" type="date" value="${toISO(seed.fecha||todayISO())}"/>
-      <input id="abMed" type="text" placeholder="MEDIO (CTA CTE / EFECTIVO / ...)" value="${(seed.medio||'')}"/>
+      <input id="abMed" type="text" placeholder="MEDIO (CTA CTE / EFECTIVO / ...)" value="${escapeHTMLServicio(seed.medio || '')}"/>
     </div>
     <div class="rowflex" style="margin-top:.5rem">
-      <textarea id="abCom" placeholder="COMENTARIOS" style="width:100%">${seed.comentarios||''}</textarea>
+      <textarea id="abCom" placeholder="COMENTARIOS" style="width:100%">${escapeHTMLServicio(seed.comentarios || '')}</textarea>
     </div>
     <div class="rowflex" style="margin-top:.5rem;gap:.5rem;flex-wrap:wrap;align-items:center">
       <label class="meta" style="display:flex;align-items:center;gap:.4rem">
@@ -14792,6 +14836,7 @@ async function openAbonoEditor(g, abono, onSaved){
   body.querySelector('#abSave').onclick = async ()=>{
     const data = {
       id: seed.id,
+      coordinadorId: body.querySelector('#abCoord').value,
       asunto: (body.querySelector('#abAsunto').value||'').trim(),
       comentarios: (body.querySelector('#abCom').value||'').trim(),
       moneda: (body.querySelector('#abMon').value||'CLP').toUpperCase(),
@@ -14807,10 +14852,22 @@ async function openAbonoEditor(g, abono, onSaved){
       alert('ASUNTO y VALOR son obligatorios.');
       return;
     }
-    const id = await saveAbono(g.id, data);
-    const saved = { id: id || data.id, ...data };
-    document.getElementById('modalBack').style.display='none';
-    onSaved && onSaved(saved);
+    if (!elegibles.has(data.coordinadorId)) {
+      alert('Selecciona el coordinador que recibió el abono.');
+      return;
+    }
+    const guardar = body.querySelector('#abSave');
+    guardar.disabled = true;
+    try {
+      const id = await saveAbono(g.id, data);
+      document.getElementById('modalBack').style.display='none';
+      await onSaved?.({ ...data, id });
+    } catch (error) {
+      console.error('[FIN] No se pudo guardar el abono', error);
+      alert('No se pudo completar el guardado del abono.');
+    } finally {
+      guardar.disabled = false;
+    }
   };
 
   document.getElementById('modalClose').onclick = ()=>{
