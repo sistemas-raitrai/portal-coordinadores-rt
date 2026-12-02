@@ -15,6 +15,7 @@ const labels = {
   hoy: 'Agenda por fecha',
   bitacora: 'Bitácora',
   nomina: 'Nómina',
+  contador: 'Contador',
   hoteles: 'Hoteles',
   comidas: 'Dietas especiales',
   documentos: 'Documentos',
@@ -579,8 +580,9 @@ function renderMenu() {
 
   const menu = [...new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id))];
   if (selected.modulos.includes('itinerario')) menu.push('vouchers');
+  if (selected.modulos.includes('hoy') && !menu.includes('contador')) menu.push('contador');
   const orden = ['caja', 'itinerario', 'hoy', 'bitacora', 'vouchers', 'nomina',
-    'nfc', 'hoteles', 'comidas', 'documentos', 'renuncia'];
+    'contador', 'nfc', 'hoteles', 'comidas', 'documentos', 'renuncia'];
   menu.sort((a, b) => (orden.includes(a) ? orden.indexOf(a) : orden.length) -
     (orden.includes(b) ? orden.indexOf(b) : orden.length));
   for (const id of menu) {
@@ -608,6 +610,10 @@ async function openModule() {
   $('resultado').textContent = 'Cargando…';
   if (section === 'vouchers') {
     mostrarVouchers(request, destination().id);
+    return;
+  }
+  if (section === 'contador') {
+    mostrarContadorGeneral(request, destination().id);
     return;
   }
   if (section === 'hoy') {
@@ -1329,6 +1335,179 @@ function mostrarHoy(vista,destino) {
   form.append(inicio.etiqueta,navegar,fin.etiqueta,actividad.etiqueta,buscar);
   form.addEventListener('submit',e=>{e.preventDefault();void consultar();});
   $('resultado').replaceChildren(form,lista);
+  void consultar();
+}
+
+const camposContadorGeneral = ['pax', 'estudiantes', 'adultos'];
+
+function cantidadContadorGeneral(valor) {
+  if (typeof valor !== 'number' && typeof valor !== 'string') return null;
+  if (typeof valor === 'string' && !/^\d+$/.test(valor.trim())) return null;
+  const cantidad = Number(valor);
+  return Number.isSafeInteger(cantidad) && cantidad >= 0 ? cantidad : null;
+}
+
+function acumularContadorGeneral(totales, actividad) {
+  const estudiantes = cantidadContadorGeneral(actividad.estudiantes);
+  const adultos = cantidadContadorGeneral(actividad.adultos);
+  const pax = cantidadContadorGeneral(actividad.pax) ??
+    (estudiantes !== null && adultos !== null ? estudiantes + adultos : null);
+
+  for (const [campo, cantidad] of Object.entries({ pax, estudiantes, adultos })) {
+    const subtotal = totales[campo] ??= { valor: 0, conocidos: 0, faltantes: 0 };
+    if (cantidad === null) subtotal.faltantes++;
+    else {
+      subtotal.valor += cantidad;
+      subtotal.conocidos++;
+    }
+  }
+}
+
+function claveContadorGeneral(nombre) {
+  return String(nombre ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+function agruparContadorGeneral(grupos, desde, hasta, filtro) {
+  const actividades = new Map();
+  for (const grupo of grupos) {
+    for (const item of grupo.actividades ?? []) {
+      const nombre = String(item.nombre ?? '').trim();
+      const clave = claveContadorGeneral(nombre);
+      const fecha = item.fecha || (desde === hasta ? desde : '');
+      if (!clave || !clave.includes(filtro) || !fecha || fecha < desde || fecha > hasta) continue;
+
+      if (!actividades.has(clave)) {
+        actividades.set(clave, { nombre, fechas: new Map(), grupos: new Set(), totales: {} });
+      }
+      const actividad = actividades.get(clave);
+      if (!actividad.fechas.has(fecha)) {
+        actividad.fechas.set(fecha, { grupos: new Map(), totales: {} });
+      }
+      const dia = actividad.fechas.get(fecha);
+      if (!dia.grupos.has(grupo.id)) {
+        dia.grupos.set(grupo.id, { nombre: grupo.nombre || grupo.id, totales: {} });
+      }
+      actividad.grupos.add(grupo.id);
+      acumularContadorGeneral(actividad.totales, item);
+      acumularContadorGeneral(dia.totales, item);
+      acumularContadorGeneral(dia.grupos.get(grupo.id).totales, item);
+    }
+  }
+  return [...actividades.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+}
+
+function cifraContadorGeneral(subtotal) {
+  if (!subtotal?.conocidos) return 'Sin informar';
+  return subtotal.valor + (subtotal.faltantes ? ' (parcial)' : '');
+}
+
+function resumenContadorGeneral(totales, grupos) {
+  return `${grupos} ${grupos === 1 ? 'grupo' : 'grupos'} · ` +
+    `PAX: ${cifraContadorGeneral(totales.pax)} · ` +
+    `Estudiantes: ${cifraContadorGeneral(totales.estudiantes)} · ` +
+    `Adultos / profesores: ${cifraContadorGeneral(totales.adultos)}`;
+}
+
+function pintarContadorGeneral(lista, actividades) {
+  lista.replaceChildren();
+  for (const actividad of actividades) {
+    const tarjeta = document.createElement('article');
+    const titulo = document.createElement('h3');
+    titulo.textContent = actividad.nombre;
+    const total = document.createElement('p');
+    total.textContent = resumenContadorGeneral(actividad.totales, actividad.grupos.size);
+    tarjeta.append(titulo, total);
+
+    for (const [fecha, dia] of [...actividad.fechas].sort(([a], [b]) => a.localeCompare(b))) {
+      const seccion = document.createElement('details');
+      const encabezado = document.createElement('summary');
+      encabezado.textContent = dmy(fecha) + ' · ' + resumenContadorGeneral(dia.totales, dia.grupos.size);
+      const contenedor = document.createElement('div');
+      contenedor.style.overflowX = 'auto';
+      const tabla = document.createElement('table');
+      tabla.style.cssText = 'width:100%;text-align:left;border-spacing:.5rem';
+      const filaTitulos = tabla.createTHead().insertRow();
+      for (const texto of ['Grupo', 'PAX', 'Estudiantes', 'Adultos / profesores']) {
+        const celda = document.createElement('th');
+        celda.scope = 'col';
+        celda.textContent = texto;
+        filaTitulos.append(celda);
+      }
+      const cuerpo = tabla.createTBody();
+      for (const grupo of [...dia.grupos.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))) {
+        const fila = cuerpo.insertRow();
+        const nombre = document.createElement('th');
+        nombre.scope = 'row';
+        nombre.textContent = grupo.nombre;
+        fila.append(nombre);
+        for (const campo of camposContadorGeneral) {
+          fila.insertCell().textContent = cifraContadorGeneral(grupo.totales[campo]);
+        }
+      }
+      contenedor.append(tabla);
+      seccion.append(encabezado, contenedor);
+      tarjeta.append(seccion);
+    }
+    lista.append(tarjeta);
+  }
+}
+
+function mostrarContadorGeneral(vista, destino) {
+  const inicio = controlAgenda('date', 'Desde', hoyChileAgenda());
+  const fin = controlAgenda('date', 'Hasta (opcional)');
+  const actividad = controlAgenda('search', 'Buscar por actividad');
+  const form = document.createElement('form');
+  const boton = document.createElement('button');
+  const estado = document.createElement('p');
+  const lista = document.createElement('div');
+  inicio.campo.required = true;
+  boton.textContent = 'Consultar contador';
+  estado.setAttribute('role', 'status');
+  form.append(inicio.etiqueta, fin.etiqueta, boton);
+  $('resultado').replaceChildren(form, actividad.etiqueta, estado, lista);
+  let solicitud = 0;
+  let respuesta = null;
+
+  function pintar() {
+    if (!respuesta) return;
+    const { grupos, desde, hasta, actividadesSinTramo } = respuesta;
+    const actividades = agruparContadorGeneral(grupos, desde, hasta, claveContadorGeneral(actividad.campo.value));
+    pintarContadorGeneral(lista, actividades);
+    const mensaje = actividades.length
+      ? `${actividades.length} ${actividades.length === 1 ? 'actividad' : 'actividades'} · PAX programados`
+      : 'No hay actividades para esta consulta.';
+    estado.textContent = actividadesSinTramo
+      ? `${mensaje} · ${actividadesSinTramo} actividades con tramo por confirmar en Itinerario.`
+      : mensaje;
+  }
+
+  async function consultar() {
+    const desde = inicio.campo.value;
+    const hasta = fin.campo.value || desde;
+    const actual = ++solicitud;
+    respuesta = null;
+    lista.replaceChildren();
+    if (hasta < desde) {
+      estado.textContent = 'La fecha final debe ser igual o posterior a la fecha inicial.';
+      return;
+    }
+    estado.textContent = 'Cargando actividades…';
+    try {
+      const datos = await api('generalHoy', { destino, fecha: desde, fechaHasta: hasta });
+      if (vista !== generation || actual !== solicitud) return;
+      respuesta = { ...datos, desde, hasta };
+      pintar();
+    } catch (error) {
+      if (vista === generation && actual === solicitud) estado.textContent = error.message;
+    }
+  }
+
+  actividad.campo.addEventListener('input', pintar);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void consultar();
+  });
   void consultar();
 }
 
