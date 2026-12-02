@@ -13825,8 +13825,9 @@ async function logHistorial(grupoId, accion, detalle){
 // =============== /HELPERS RESTABLECER ===============
 
 // (Se mantiene igual: marca cierre hecho)
-async function closeFinanzas(g){
+async function closeFinanzas(g, devolucionEsperada){
   await updateFinanzasSummary(g.id, {
+    devolucionEsperada,
     closed:true,
     closedAt: serverTimestamp(),
     closedBy:{ uid:state.user.uid, email:(state.user.email||'').toLowerCase() }
@@ -14240,6 +14241,8 @@ async function renderFinanzas(g, pane){
 
 
   // CIERRE FINANCIERO
+  const montoDevolucionCLP = Math.round(Math.max(0, Number(saldos.CLP || 0)));
+  const montoDevolucionUSD = Math.round(Math.max(0, Number(saldos.USD || 0)) * 100) / 100;
   const cierre=document.createElement('div'); cierre.className='act';
   cierre.innerHTML=`
     <h4>CIERRE FINANCIERO</h4>
@@ -14257,8 +14260,8 @@ async function renderFinanzas(g, pane){
     <!-- Devolución CLP por transferencia (se oculta si no sobra CLP) -->
     <div id="wrapTransf" style="margin:.5rem 0;gap:.5rem;align-items:center">
       <label class="meta" style="display:flex;gap:.4rem;align-items:center">
-        <input id="chTransf" type="checkbox"/>
-        <span>TRANSFERENCIA REALIZADA (CLP)</span>
+        <input id="chTransf" type="checkbox" disabled/>
+        <span>TRANSFERENCIA RESPALDADA (CLP)</span>
       </label>
       <input id="upComp" type="file" accept="image/*,application/pdf"
              aria-label="Seleccionar comprobante de transferencia"/>
@@ -14270,10 +14273,10 @@ async function renderFinanzas(g, pane){
     <!-- Devolución USD en efectivo (se oculta si no sobra USD) -->
     <div id="wrapCashUsd" class="rowflex" style="margin:.5rem 0; flex-wrap:wrap; gap:.5rem; align-items:center">
       <label class="meta" style="display:flex;gap:.4rem;align-items:center">
-        <input id="chCashUsd" type="checkbox"/> EFECTIVO DEVUELTO (USD)
+        <input id="chCashUsd" type="checkbox" disabled/> FOTO DE BILLETES CARGADA (USD)
       </label>
-      <input id="upCash" type="file" accept="image/*,application/pdf"/>
-      <button id="btnUpCash" class="btn sec">SUBIR CONSTANCIA</button>
+      <input id="upCash" type="file" accept="image/*" aria-label="Seleccionar foto de los billetes en dólares"/>
+      <button id="btnUpCash" class="btn sec">SUBIR FOTO DE LOS BILLETES</button>
     </div>
 
   
@@ -14392,8 +14395,8 @@ async function renderFinanzas(g, pane){
   // === Requisitos dinámicos ===
   function checkReady(){
     const sinPendientes = !hayPendientes;
-    const needTransfCLP = sinPendientes && (saldos.CLP || 0) > 0;
-    const needCashUSD = sinPendientes && (saldos.USD || 0) > 0;
+    const needTransfCLP = sinPendientes && montoDevolucionCLP > 0;
+    const needCashUSD = sinPendientes && montoDevolucionUSD > 0;
     const brlZero       = Math.abs(saldos.BRL||0) < 0.005;
     const arsZero       = Math.abs(saldos.ARS||0) < 0.005;
   
@@ -14409,11 +14412,10 @@ async function renderFinanzas(g, pane){
   
     // Flags previos (persistidos)
     const sumPrevOkBoleta  = !!(sumPrev?.boleta?.uploaded || sumPrev?.revisionDocs?.boleta?.respaldo);
-    const sumPrevOkTransf  = !!sumPrev?.transfer?.done;
     const sumPrevOkCashUsd = !!sumPrev?.cashUsd?.done;
   
     // Checks UI actuales
-    const okCash   = !needCashUSD   || sumPrevOkCashUsd || (chCash   && chCash.checked);
+    const okCash = !needCashUSD || (sumPrevOkCashUsd && Boolean(sumPrev.cashUsd?.comprobanteUrl));
   
   
     // Condiciones para habilitar
@@ -14426,7 +14428,7 @@ async function renderFinanzas(g, pane){
       const cerrado = sumPrev?.closed === true;
 
       btn.disabled = cerrado || !listo;
-      btn.textContent = cerrado ? 'FINANZAS CERRADAS' : 'CERRAR FINANZAS';
+      btn.textContent = cerrado ? 'CIERRE ENVIADO A AUDITORÍA' : 'ENVIAR CIERRE A AUDITORÍA';
     }
   
     // Mensajes guía
@@ -14446,6 +14448,16 @@ async function renderFinanzas(g, pane){
     } else {
       hints.push('• MONTO BRUTO DE BOLETA: sin monto contractual confirmado. Consulta a Operaciones.');
     }
+    const anioEmision = Number(todayISO().slice(0, 4));
+    const tasaRetencion = ({2025:14.5, 2026:15.25, 2027:16})[anioEmision] ?? (anioEmision >= 2028 ? 17 : null);
+    const diasViaje = honorariosContrato.estado === 'no_aplica'
+      ? daysBetweenInclusive(g.fechaInicio || g.fechaInicioViaje, g.fechaFin || g.fechaFinViaje) : 0;
+    const bruto = honorariosContrato.estado === 'vigente' ? Number(honorariosContrato.totalBruto) : diasViaje * 73000;
+    if (Number.isSafeInteger(bruto) && bruto > 0 && tasaRetencion != null) {
+      const retencion = Math.round(bruto * tasaRetencion / 100);
+      hints.push(`• RETENCIÓN ESTIMADA (${String(tasaRetencion).replace('.', ',')}%): CLP ${fmtCL(retencion)}.`);
+      hints.push(`• LÍQUIDO ESTIMADO DE HONORARIOS: CLP ${fmtCL(bruto - retencion)}.`);
+    }
     if (!boletaOk) hints.push('• FALTA SUBIR BOLETA DEL SII.');
     if (honorariosContrato.abonosSinAsignar) hints.push('• HAY ABONOS POR IDENTIFICAR. EL SALDO ES PARCIAL.');
     if (!sinPendientes) {
@@ -14453,19 +14465,18 @@ async function renderFinanzas(g, pane){
     }
     if (!brlOk) hints.push('• BRL DEBE QUEDAR EN 0.');
     if (!arsOk) hints.push('• ARS DEBE QUEDAR EN 0.');
-    // Mostrar SALDO por moneda (monto a devolver a la empresa) con instrucciones si falta marcar/cargar
-    const saldoEmpresaCLP = Math.max(0,Number(saldos.CLP||0)-Number(sumPrev.transfer?.monto||0));
-    const saldoEmpresaUSD = Math.max(0,Number(saldos.USD||0)-Number(sumPrev.cashUsd?.monto||0));
-    
     if (sinPendientes) {
-      for (const [moneda,registro,pendiente,necesita] of [
-        ['CLP',sumPrev.transfer,saldoEmpresaCLP,needTransfCLP],
-        ['USD',sumPrev.cashUsd,saldoEmpresaUSD,needCashUSD]
+      for (const [moneda, monto, registro] of [
+        ['CLP', montoDevolucionCLP, sumPrev.transfer],
+        ['USD', montoDevolucionUSD, sumPrev.cashUsd]
       ]) {
-        if (registro?.done && !registro.monto) {
-          hints.push(`• ${moneda}: HAY UN COMPROBANTE DE DEVOLUCIÓN. EL MONTO ESTÁ POR VERIFICAR.`);
-        } else if (pendiente > 0 || necesita || registro?.monto) {
-          hints.push(`• PENDIENTE POR DEVOLVER: ${moneda} ${fmtCL(pendiente)}.`);
+        if (monto > 0) hints.push(`• SALDO A DEVOLVER: ${moneda} ${fmtCL(monto)}.`);
+        if (registro?.comprobanteUrl) {
+          hints.push(`• ${moneda}: RESPALDO CARGADO · PENDIENTE DE VERIFICACIÓN POR AUDITORÍA.`);
+        } else if (monto > 0) {
+          hints.push(moneda === 'CLP'
+            ? '• TRANSFIERE EL MONTO INDICADO Y SUBE EL COMPROBANTE. SI AÚN NO DEVOLVISTE, PUEDES ENVIAR EL CIERRE CON LA DEVOLUCIÓN PENDIENTE.'
+            : '• SUBE UNA FOTO DE LOS BILLETES A DEVOLVER. AUDITORÍA CONFIRMARÁ LA RECEPCIÓN.');
         }
       }
     }
@@ -14630,14 +14641,12 @@ async function renderFinanzas(g, pane){
     const file = cierre.querySelector('#upComp').files[0]||null;
     if (!file){ alert('Selecciona el comprobante.'); return; }
     if (file.size > 15*1024*1024){ alert('Archivo supera 15MB.'); return; }
-    const montoInformado = prompt('Monto efectivamente devuelto (CLP). Usa coma o punto decimal, sin separador de miles.',
-      String(sumPrev.transfer?.monto ?? Math.max(0,Number(saldos.CLP || 0))));
-    if (montoInformado === null) return;
-    const importe = montoInformado.trim().replace(',', '.');
-    const monto = Number(importe);
-    if (!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(monto) || monto <= 0 || !Number.isSafeInteger(monto)) {
-      alert('Ingresa un monto CLP válido.'); return;
+    const monto = montoDevolucionCLP;
+    if (hayPendientes || !Number.isSafeInteger(monto) || monto <= 0) {
+      alert('El saldo a devolver debe estar calculado y ser mayor que cero.');
+      return;
     }
+    if (!confirm(`¿El comprobante corresponde a la devolución de CLP ${fmtCL(monto)}?`)) return;
     const safe = file.name.replace(/[^a-z0-9.\-_]/gi,'_');
     const path = `finanzas/${g.id}/comprobantes/${Date.now()}_${safe}`;
     const r = sRef(storage, path);
@@ -14654,7 +14663,7 @@ async function renderFinanzas(g, pane){
   const upCashBtn = cierre.querySelector('#btnUpCash');
   if (upCashBtn) upCashBtn.onclick = async ()=>{
     const file = cierre.querySelector('#upCash').files[0]||null;
-    if (!file){ alert('Selecciona la constancia (foto/PDF).'); return; }
+    if (!file || !file.type.startsWith('image/')){ alert('Selecciona una foto de los billetes.'); return; }
     if (file.size > 15*1024*1024){ alert('Archivo supera 15MB.'); return; }
     const montoInformado = prompt('Monto efectivamente devuelto (USD). Usa coma o punto decimal, sin separador de miles.',
       String(sumPrev.cashUsd?.monto ?? Math.max(0,Number(saldos.USD || 0))));
@@ -14673,7 +14682,7 @@ async function renderFinanzas(g, pane){
     sumPrev.cashUsd = { done:true, fecha: todayISO(), medio:'EFECTIVO_USD', comprobanteUrl:url, monto };
     if (chCash) chCash.checked = true;
     checkReady();
-    showFlash('CONSTANCIA DE EFECTIVO SUBIDA', 'ok');
+    showFlash('FOTO DE BILLETES SUBIDA. PENDIENTE DE VERIFICACIÓN.', 'ok');
   };
   
   // === Subida de boleta (siempre obligatoria) ===
@@ -14724,20 +14733,20 @@ async function renderFinanzas(g, pane){
       return;
     }
     // Revalidación con mensajes concretos
-    const needTransf = (saldos.CLP || 0) > 0;
-    const needCash   = (saldos.USD || 0) > 0;
+    const needTransf = montoDevolucionCLP > 0;
+    const needCash   = montoDevolucionUSD > 0;
     const brlOk      = isZero(saldos.BRL);
     const arsOk      = isZero(saldos.ARS);
     const boletaOk   = !!(sumPrev?.boleta?.uploaded || sumPrev?.revisionDocs?.boleta?.respaldo);
   
     if (!boletaOk){ alert('Debes subir boleta para cerrar.'); return; }
     if (!brlOk || !arsOk){ alert('BRL y ARS deben quedar en 0 para cerrar.'); return; }
-    if (needTransf && !sumPrev?.transfer?.done && !confirm('Hay un saldo CLP por devolver. ¿Enviar a Rendición para revisión y eventual descuento de honorarios?')) return;
-    if (needCash && !sumPrev?.cashUsd?.done && !(chCash && chCash.checked)){
-      alert('Sobra USD: marca EFECTIVO DEVUELTO (USD) y sube la constancia.'); return;
+    if (needTransf && !sumPrev?.transfer?.comprobanteUrl && !confirm('Hay un saldo CLP por devolver. ¿Enviar a Rendición para revisión y eventual descuento de honorarios?')) return;
+    if (needCash && !sumPrev?.cashUsd?.comprobanteUrl) {
+      alert('Debes subir una foto de los billetes en USD.'); return;
     }
-  
-    await closeFinanzas(g);        // ← ya existente: marca summary.closed y flags de grupo
+
+    await closeFinanzas(g, { CLP: montoDevolucionCLP, USD: montoDevolucionUSD });
     await renderFinanzas(g, pane); // refresca modal
   };
 
