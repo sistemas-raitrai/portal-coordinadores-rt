@@ -15,7 +15,7 @@ const labels = {
   itinerario: 'Itinerario',
   hoy: 'Agenda por fecha',
   bitacora: 'Bitácora',
-  nomina: 'Nómina',
+  nomina: 'Nómina y Manifiesto',
   contador: 'Contador',
   hoteles: 'Hoteles',
   comidas: 'Dietas especiales',
