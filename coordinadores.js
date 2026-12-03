@@ -2349,7 +2349,7 @@ async function loadGruposForCoordinador(
         <div class="rtPerfilPanel" id="rtPerfilSinViajes"></div>
       `;
 
-      agregarBotonFondosPersonales(cont);
+      // agregarBotonFondosPersonales(cont);
       const panel = cont.querySelector('#rtPerfilSinViajes');
       cont.querySelector('#rtAbrirPerfilSinViajes').onclick = () =>
         renderPerfilPortal(panel);
@@ -5592,18 +5592,22 @@ function resumirFichasNomina(fichas) {
     else pendientes++;
 
     const salud = ficha.salud || {};
-    const listaTipos = Array.isArray(salud.dietaTipos) ? salud.dietaTipos : [];
-    const restricciones = Array.isArray(salud.dietaRestricciones) ? salud.dietaRestricciones : [];
-    const alimentos = Array.isArray(salud.alergiasAlimentarias) ? salud.alergiasAlimentarias : [];
+    const alimentacion = salud.alimentacion || {};
+    const listaTipos = alimentacion.tipos ?? (Array.isArray(salud.dietaTipos) ? salud.dietaTipos : []);
+    const restricciones = alimentacion.restricciones ?? (Array.isArray(salud.dietaRestricciones) ? salud.dietaRestricciones : []);
+    const alimentos = alimentacion.alergias ?? (Array.isArray(salud.alergiasAlimentarias) ? salud.alergiasAlimentarias : []);
     const categorias = new Set(
-      [...listaTipos, ...restricciones].map(tipo => String(tipo || '').trim().toUpperCase()).filter(Boolean)
+      [alimentacion.principal || salud.dietaPrincipal, ...listaTipos, ...restricciones]
+        .map(tipo => norm(String(tipo || '').replace(/_/g, ' ')).toUpperCase())
+        .filter(tipo => tipo && !['NO', 'SI', 'NINGUNA', 'NINGUNO', 'NO APLICA', 'SIN DIETA', 'NORMAL'].includes(tipo))
     );
-    if (alimentos.length) {
+    if (alimentos.length || categorias.has('ALERGIA ALIMENTARIA')) {
       alergias++;
       categorias.add('ALERGIA ALIMENTARIA');
     }
-    const dietaDeclarada = norm(String(salud.dietaFlag || '')) === 'si' ||
-      Boolean(String(salud.dietaDetalle || '').trim());
+    const dietaDeclarada = alimentacion.declarada === true ||
+      norm(String(salud.dietaFlag || '')) === 'si' ||
+      Boolean(String(alimentacion.detalle || salud.dietaDetalle || '').trim());
     if (!dietaDeclarada && !categorias.size) continue;
     dietas++;
     if (!categorias.size) categorias.add('POR REVISAR EN FICHA');
@@ -5723,7 +5727,7 @@ function dibujarHojaManifiesto({ logo, nombre, datos, tripulacion, pasajeros, pa
 
   fila(datos, 22, [109, 55, 55, 60], 5.5, true);
   let y = 31;
-  if (pagina === 1) {
+  if (tripulacion.length) {
     texto('CONDUCTORES Y COORDINACIÓN', 9, y, 279, 2.9, true);
     y += 2.2;
     fila(etiquetas, y, columnas, 4, true);
@@ -5746,6 +5750,82 @@ function dibujarHojaManifiesto({ logo, nombre, datos, tripulacion, pasajeros, pa
   return hoja;
 }
 
+
+const ajustesManifiestoPorViaje = new Map();
+
+function editarFilasManifiesto(doc, panel, pasajeros, tripulacion, guardar, cancelar) {
+  const campos = ['Nombre', 'Fecha nac. (DD/MM/AAAA)', 'Nacionalidad', 'Ocupación',
+    'Sexo', 'RUT / documento', 'País de residencia'];
+  const form = doc.createElement('form');
+  function boton(texto, accion) {
+    const elemento = doc.createElement('button');
+    elemento.type = 'button';
+    elemento.textContent = texto;
+    elemento.onclick = accion;
+    return elemento;
+  }
+
+  function seccion(titulo, filas, permiteAgregar) {
+    const bloque = doc.createElement('section');
+    const encabezado = doc.createElement('h3');
+    encabezado.textContent = titulo;
+    const tabla = doc.createElement('table');
+    const cabecera = tabla.createTHead().insertRow();
+    for (const nombre of campos) {
+      const th = doc.createElement('th');
+      th.scope = 'col';
+      th.textContent = nombre;
+      cabecera.append(th);
+    }
+    if (permiteAgregar) cabecera.append(doc.createElement('th'));
+    const cuerpo = tabla.createTBody();
+
+    function agregar(valores, puedeQuitar) {
+      const fila = cuerpo.insertRow();
+      campos.forEach((nombre, indice) => {
+        const entrada = doc.createElement('input');
+        entrada.type = 'text';
+        entrada.setAttribute('aria-label', nombre);
+        entrada.value = valores[indice + 1] ?? '';
+        entrada.maxLength = 160;
+        entrada.required = indice === 0 && (!permiteAgregar || puedeQuitar);
+        if (indice === 1) entrada.pattern = '[0-9]{2}/[0-9]{2}/[0-9]{4}';
+        if (indice === 6) entrada.readOnly = true;
+        fila.insertCell().append(entrada);
+      });
+      if (permiteAgregar) {
+        const celda = fila.insertCell();
+        if (puedeQuitar) celda.append(boton('Quitar', () => fila.remove()));
+      }
+    }
+
+    filas.forEach((fila, indice) => agregar(fila, permiteAgregar && indice < filas.length - 1));
+    bloque.append(encabezado, tabla);
+    if (permiteAgregar) bloque.append(boton('Agregar conductor', () => {
+      agregar([0, '', '', '', 'CONDUCTOR', '', '', 'Chile'], true);
+      const nueva = cuerpo.lastElementChild;
+      const coordinador = [...cuerpo.rows].at(-2);
+      if (coordinador) cuerpo.insertBefore(nueva, coordinador);
+      nueva.querySelector('input').focus();
+    }));
+    form.append(bloque);
+    return () => [...cuerpo.rows].map((fila, indice) =>
+      [indice + 1, ...[...fila.querySelectorAll('input')].map(entrada => entrada.value.trim())]
+    );
+  }
+
+  const leerTripulacion = seccion('Conductores y coordinación', tripulacion, true);
+  const leerPasajeros = seccion('Pasajeros del manifiesto', pasajeros, false);
+  const aplicar = doc.createElement('button');
+  aplicar.type = 'submit';
+  aplicar.textContent = 'Aplicar cambios al manifiesto';
+  form.append(aplicar, boton('Cancelar', cancelar));
+  form.onsubmit = evento => {
+    evento.preventDefault();
+    guardar(leerPasajeros(), leerTripulacion());
+  };
+  panel.replaceChildren(form);
+}
 
 async function abrirManifiestoViaje(g) {
   const ventana = window.open('', '_blank');
@@ -5774,7 +5854,7 @@ async function abrirManifiestoViaje(g) {
       return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.split('-').reverse().join('/') : '';
     };
 
-    const pasajeros = registros.map((registro, indice) => {
+    const pasajerosBase = registros.map((registro, indice) => {
       const sexo = registro.sexo || '';
       const categoria = norm(sexo);
       return [
@@ -5786,20 +5866,30 @@ async function abrirManifiestoViaje(g) {
         ['masculino', 'm'].includes(categoria) ? 'M' :
           ['femenino', 'f'].includes(categoria) ? 'F' : sexo,
         registro.documento,
-        registro.paisResidencia
+        'Chile'
       ];
     });
 
     const coord = typeof g.coordinadorNombre === 'string' ? g.coordinadorNombre :
       typeof g.coordinador === 'string' ? g.coordinador : '';
     const conductores = Array.isArray(g.conductores) ? g.conductores : [];
-    const tripulacion = [0, 1].map(indice => {
-      const conductor = conductores[indice];
+    const tripulacionBase = conductores.map((conductor, indice) => {
       const datos = conductor && typeof conductor === 'object' ? conductor : {};
       return [indice + 1, datos.nombre || (typeof conductor === 'string' ? conductor : ''),
-        fecha(datos.fechaNacimiento), datos.nacionalidad, 'CONDUCTOR', datos.sexo, datos.documento || datos.rut, datos.paisResidencia];
+        fecha(datos.fechaNacimiento), datos.nacionalidad, 'CONDUCTOR', datos.sexo,
+        datos.documento || datos.rut, 'Chile'];
     });
-    tripulacion.push([3, coord, '', '', 'COORDINADOR', '', '', '']);
+    tripulacionBase.push([tripulacionBase.length + 1,
+      coord || (state.is ? '' : state.user?.displayName) || '', '', '', 'COORDINADOR', '', '', 'Chile']);
+
+    const claveAjustes = JSON.stringify([auth.currentUser?.uid, g.id]);
+    const ajustes = ajustesManifiestoPorViaje.get(claveAjustes);
+    const idsPasajeros = registros.map(registro => registro.inscripcionId || '');
+    let pasajeros = pasajerosBase.map((fila, indice) => {
+      const cambios = ajustes?.pasajeros.get(idsPasajeros[indice]);
+      return cambios ? fila.map((valor, columna) => cambios[columna] ?? valor) : fila;
+    });
+    let tripulacion = ajustes?.tripulacion || tripulacionBase;
 
     const docManifiesto = ventana.document;
     docManifiesto.title = `Manifiesto de pasajeros · ${nombreGrupo}`;
@@ -5814,9 +5904,14 @@ async function abrirManifiestoViaje(g) {
       .acciones { padding: 12px; background: #fff; }
       .acciones button { padding: 9px 12px; margin: 0 8px 4px 0; }
       canvas { display:block; width:min(100%, 1200px); height:auto; margin:12px auto; }
+      .editor { padding: 12px; background: #fff; overflow-x: auto; }
+      .editor table { margin-bottom: 12px; border-collapse: collapse; }
+      .editor th, .editor td { padding: 4px; text-align: left; }
+      .editor input { min-width: 9rem; width: 100%; box-sizing: border-box; padding: 5px; }
+      .editor button { margin: 6px; }
       @media print {
         body { background:#fff; }
-        .acciones { display:none; }
+        .acciones, .editor { display:none; }
         canvas { width:297mm; height:209.8mm; margin:0; break-inside:avoid; }
         canvas + canvas { break-before:page; }
       }
@@ -5829,11 +5924,16 @@ async function abrirManifiestoViaje(g) {
     const imprimir = docManifiesto.createElement('button');
     imprimir.textContent = 'Imprimir';
     imprimir.onclick = () => ventana.print();
-    acciones.append(descargar, imprimir);
+    const editar = docManifiesto.createElement('button');
+    editar.textContent = 'Editar manifiesto';
+    acciones.append(descargar, imprimir, editar);
+    const editor = docManifiesto.createElement('div');
+    editor.className = 'editor';
+    editor.hidden = true;
 
     const estadoPdf = docManifiesto.createElement('div');
     acciones.append(estadoPdf);
-    docManifiesto.body.replaceChildren(acciones);
+    docManifiesto.body.replaceChildren(acciones, editor);
 
     const datos = [
       `Empresa: ${g.empresaTransporte || ''}`,
@@ -5841,18 +5941,62 @@ async function abrirManifiestoViaje(g) {
       `Patente: ${g.patenteBus || g.patente || ''}`,
       `Fecha: ${fecha(g.fechaInicio)}`
     ];
-    const hojas = [];
-    const total = Math.max(1, Math.ceil(pasajeros.length / 45));
-    for (let indice = 0; indice < total; indice++) {
-      const hoja = dibujarHojaManifiesto({
-        logo: logo.naturalWidth ? logo : null, nombre: nombreGrupo, datos, tripulacion,
-        pasajeros: pasajeros.slice(indice * 45, indice * 45 + 45), pagina: indice + 1, total
+    let hojas = [];
+    function renderManifiesto() {
+      hojas.forEach(hoja => hoja.remove());
+      const paginas = [];
+      let tripulantesUsados = 0;
+      let pasajerosUsados = 0;
+      do {
+        const equipo = tripulacion.slice(tripulantesUsados, tripulantesUsados + 20);
+        tripulantesUsados += equipo.length;
+        const disponible = 199.5 - 37.2 - (equipo.length ? 9.6 + equipo.length * 3.75 : 0);
+        let capacidad = Math.min(45, pasajeros.length - pasajerosUsados);
+        while (capacidad * (capacidad > 38 ? 3.14 : 3.70) > disponible) capacidad--;
+        paginas.push({ equipo, lista: pasajeros.slice(pasajerosUsados, pasajerosUsados + capacidad) });
+        pasajerosUsados += capacidad;
+      } while (tripulantesUsados < tripulacion.length || pasajerosUsados < pasajeros.length);
+
+      hojas = paginas.map(({ equipo, lista }, indice) => {
+        const hoja = dibujarHojaManifiesto({
+          logo: logo.naturalWidth ? logo : null, nombre: nombreGrupo, datos, tripulacion: equipo,
+          pasajeros: lista, pagina: indice + 1, total: paginas.length
+        });
+        hoja.setAttribute('role', 'img');
+        hoja.setAttribute('aria-label', `Manifiesto de pasajeros, página ${indice + 1} de ${paginas.length}`);
+        docManifiesto.body.append(hoja);
+        return hoja;
       });
-      hoja.setAttribute('role', 'img');
-      hoja.setAttribute('aria-label', `Manifiesto de pasajeros, página ${indice + 1} de ${total}`);
-      hojas.push(hoja);
-      docManifiesto.body.append(hoja);
     }
+
+    renderManifiesto();
+    editar.onclick = () => {
+      editor.hidden = false;
+      editar.disabled = descargar.disabled = imprimir.disabled = true;
+      const cerrarEditor = () => {
+        editor.hidden = true;
+        editor.replaceChildren();
+        editar.disabled = descargar.disabled = imprimir.disabled = false;
+      };
+      editarFilasManifiesto(docManifiesto, editor, pasajeros, tripulacion, (nuevosPasajeros, nuevoEquipo) => {
+        pasajeros = nuevosPasajeros;
+        tripulacion = nuevoEquipo;
+        const correcciones = new Map();
+        pasajeros.forEach((fila, indice) => {
+          const id = idsPasajeros[indice];
+          if (!id) return;
+          const cambios = {};
+          fila.forEach((valor, columna) => {
+            if (columna && valor !== String(pasajerosBase[indice][columna] ?? '').trim()) cambios[columna] = valor;
+          });
+          correcciones.set(id, cambios);
+        });
+        ajustesManifiestoPorViaje.set(claveAjustes, { pasajeros: correcciones, tripulacion });
+        cerrarEditor();
+        renderManifiesto();
+        estadoPdf.textContent = 'Cambios aplicados. Descarga el PDF para conservar esta versión.';
+      }, cerrarEditor);
+    };
 
     descargar.onclick = async () => {
       descargar.disabled = true;
@@ -14029,7 +14173,7 @@ async function renderFinanzas(g, pane){
 
   // === Estado previo guardado (summary) ===
   const sumPrev = await ensureFinanzasSummary(g.id) || {};
-  if (!state.is && !sumPrev.closed && hayPendientes) {
+  if (!vistaTodos && !sumPrev.closed) {
     const revision = document.createElement('div');
     revision.className = 'act';
     revision.innerHTML = `
@@ -14040,15 +14184,23 @@ async function renderFinanzas(g, pane){
     wrap.insertBefore(revision, cierre);
     const boton = revision.querySelector('button');
     const mensaje = revision.querySelector('[role="status"]');
-    const pendientes = gastosRegistrados.filter(gasto =>
+    const pendientes = (gastosRegistrados || []).filter(gasto =>
       ['PENDIENTE', 'GUARDADO'].includes(estadoGastoParaFinanzas(gasto))
     );
-    const ids = pendientes.map(gasto => gasto.id).sort();
-    const yaSolicitada = sumPrev.revisionGastos?.estado === 'enviada' &&
-      ids.every(id => sumPrev.revisionGastos.gastosIds?.includes(id));
-    if (yaSolicitada) {
-      boton.disabled = true;
+    const yaSolicitada = pendientes.length > 0 &&
+      sumPrev.revisionGastos?.estado === 'enviada' &&
+      pendientes.every(gasto => sumPrev.revisionGastos.gastosIds?.includes(gasto.id));
+    boton.disabled = true;
+    if (!Array.isArray(gastosRegistrados)) {
+      mensaje.textContent = 'No se pudieron consultar los gastos. Vuelve a abrir Finanzas.';
+    } else if (!pendientes.length) {
+      mensaje.textContent = 'Este cierre no tiene gastos pendientes de revisión.';
+    } else if (yaSolicitada) {
       mensaje.textContent = 'Revisión solicitada. Se envió el aviso a Operaciones.';
+    } else if (state.is) {
+      mensaje.textContent = 'El coordinador puede enviar la solicitud desde su cuenta.';
+    } else {
+      boton.disabled = false;
     }
     boton.onclick = async () => {
       boton.disabled = true;
@@ -14541,7 +14693,7 @@ async function renderFinanzas(g, pane){
     }
   });
 
-  agregarBotonFondosPersonales(pane);
+  // agregarBotonFondosPersonales(pane);
   const hitsAb = qNorm ? abonos.filter(a => norm([a.asunto,a.comentarios,a.medio,String(a.valor||0)].join(' ')).includes(qNorm)).length : 0;
   return hitsAb + (ghits||0);
 }
