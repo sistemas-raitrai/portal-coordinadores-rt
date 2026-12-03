@@ -1,3 +1,4 @@
+import { abrirManifiestoGeneral } from './coordinacion-general-manifiesto.js?v=1';
 import { mostrarCaja } from './coordinacion-general-caja.js';
 import { auth, db } from './firebase-init-portal.js';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-auth.js';
@@ -6,7 +7,7 @@ import {
   collection, doc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, where
 } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-firestore.js';
 
-import { mostrarHoteles, mostrarComidas, mostrarComidasDestino, mostrarDocumentos, mostrarRenuncia } from './coordinacion-general-consultas.js';
+import { mostrarHoteles, mostrarComidas, mostrarComidasDestino, mostrarDocumentos, mostrarRenuncia } from './coordinacion-general-consultas.js?v=manifiesto-dietas1';
 
 const API = 'https://southamerica-west1-sist-op-rt.cloudfunctions.net/controlCoordinadoresApi';
 const $ = id => document.getElementById(id);
@@ -534,6 +535,24 @@ async function cargarPasajeros() {
     resultado.textContent = pasajeros.length
       ? `Integrantes · ${pasajeros.length}`
       : 'Sin integrantes disponibles.';
+
+    if (!soloFichas) {
+      const manifiesto = document.createElement('button');
+      manifiesto.type = 'button';
+      manifiesto.textContent = 'Abrir manifiesto';
+      const usuario = account;
+      const vista = vistaCoordinadorId;
+      const vigente = () => request === generation && usuario === account && vista === vistaCoordinadorId;
+      manifiesto.onclick = () => {
+        if (!vigente()) return;
+        void abrirManifiestoGeneral({
+          clave: JSON.stringify([usuario.uid, vista, destino, grupoId]),
+          vigente,
+          cargar: () => apiPasajeros('manifiestoCoordinacionGeneral', { destino, grupoId })
+        });
+      };
+      resultado.append(manifiesto);
+    }
 
     for (const pasajero of pasajeros) {
       const fila = document.createElement('article');
