@@ -13087,8 +13087,8 @@ async function sumCLPByMoneda(montos, tasasOpt){
 
 // -------- ABONOS CRUD  (grupos/{gid}/finanzas_abonos) ----------
 
-// PIN para desbloquear abonos confirmados
-const ABONO_UNLOCK_PIN = '2025';
+// PIN para los respaldos financieros
+const FIN_SNAPSHOT_PIN = '2025';
 
 async function loadAbonos(gid, abonosRendicion = []){
   const confirmados = new Map(abonosRendicion.map(item => [String(item.id), item]));
@@ -13117,255 +13117,133 @@ async function saveAbono(gid, abono){
   if (!state.is) throw new Error('Solo el staff puede guardar abonos.');
   const cid = String(abono?.coordinadorId || coordinadorCierreActual()).trim();
   if (!cid) throw new Error('Selecciona el coordinador que recibió el abono.');
-  // separa la id y limpia undefined del resto de campos
-  const { id, ...raw } = abono || {};
+  const { id, ...raw } = abono;
   const data = Object.fromEntries(
-    Object.entries(raw).filter(([k, v]) => v !== undefined)
+    Object.entries(raw).filter(([, valor]) => valor !== undefined)
   );
+  const abonos = collection(db, 'grupos', gid, 'finanzas_abonos');
+  const ref = id ? doc(abonos, id) : doc(abonos);
+  const actor = { uid: state.user.uid, email: (state.user.email || '').toLowerCase() };
+  const campos = { ...data, coordinadorId: cid };
 
-  if (id){
-    // update existente
-    const ref = doc(db,'grupos', gid, 'finanzas_abonos', id);
-    await setDoc(
-      ref,
-      {
-        ...data,
-        coordinadorId:cid,
-        updatedAt: serverTimestamp(),
-        updatedBy: { uid: state.user.uid, email: (state.user.email||'').toLowerCase() }
-      },
-      { merge:true }
-    );
-    return id;
-  } else {
-    // crear nuevo (sin 'id' dentro del documento)
-    const ref = await addDoc(
-      collection(db,'grupos', gid, 'finanzas_abonos'),
-      {
-        ...data,
-        coordinadorId:cid,
-        createdAt: serverTimestamp(),
-        createdBy: { uid: state.user.uid, email: (state.user.email||'').toLowerCase() }
-      }
-    );
-    return ref.id;
-  }
-}
-
-async function deleteAbono(gid, abonoId){
-  await deleteDoc(doc(db,'grupos', gid, 'finanzas_abonos', abonoId));
-}
-
-// -------- Sugerencias automáticas de abonos en EFECTIVO ----------
-// -------- Sugerencias automáticas de abonos en EFECTIVO ----------
-
-// Precio unitario por PAX desde el servicio
-function precioUnitarioFromServicio(svc){
-  const cands = [
-    svc?.precioPax,
-    svc?.precio,
-    svc?.tarifa,
-    svc?.tarifaPax,
-    svc?.valorPax,
-    svc?.valorServicio,   // ⬅️ nuevo: coincide con Firestore
-    svc?.valor,           // opcional, por si en algún momento cambias el nombre
-    svc?.valorUnitario, 
-    svc?.precios && svc.precios.pax,
-    svc?.valores && svc.valores.pax
-  ];
-  for (const c of cands){
-    const n = Number(c);
-    if (!isNaN(n) && n > 0) return n;
-  }
-  return 0;
-}
-
-// Moneda desde el servicio → CLP / USD / BRL / ARS
-function monedaFromServicio(svc){
-  const candidatos = [
-    svc?.moneda,
-    svc?.currency,
-    svc?.divisa,
-    svc?.monedaBase,
-    svc?.monedaPax,
-    svc?.precios && svc.precios.moneda,
-    svc?.valores && svc.valores.moneda
-  ];
-
-  for (const raw of candidatos){
-    if (!raw) continue;
-    const txt = String(raw).trim().toUpperCase();
-    if (!txt) continue;
-
-    if (txt.includes('CLP') || txt.includes('CHILE')) return 'CLP';
-    if (txt.includes('USD') || txt.includes('DOLAR') || txt.includes('DÓLAR') || txt.includes('US$') || txt.includes('U$S')) return 'USD';
-    if (txt.includes('BRL') || txt.includes('REAL') || txt.includes('R$')) return 'BRL';
-    if (txt.includes('ARS') || txt.includes('PESO AR') || txt.includes('ARG')) return 'ARS';
-  }
-
-  // Fallback si no encontramos nada claro
-  return 'CLP';
-}
-
-// Método de pago = EFECTIVO desde el servicio
-function metodoPagoEsEfectivoFromServicio(svc){
-  if (!svc) return false;
-  const candidatos = [
-    svc.metodoPago,
-    svc.medioPago,
-    svc.formaPago,
-    svc.metodo,
-    svc.metodo_de_pago,
-    svc.forma_de_pago,
-    svc.tipoPago,
-    svc.tipo_pago,
-    svc.pago,
-    svc.medio
-  ];
-  for (const raw of candidatos){
-    if (!raw) continue;
-    const txt = norm(String(raw)); // normalizado (minúsculas, sin tildes)
-    if (txt.includes('efectivo')) return true;
-  }
-  return false;
-}
-
-// Sugerencias automáticas de abonos en EFECTIVO
-async function suggestAbonosFromItin(grupo){
-  try{
-    D_FIN('suggestAbonosFromItin: inicio', {
-      grupoId: grupo?.id,
-      destino: grupo?.destino
-    });
-
-    const itin = grupo?.itinerario || {};
-    if (!itin || typeof itin !== 'object' || !Object.keys(itin).length){
-      return [];
+  await runTransaction(db, async tx => {
+    if (id) {
+      const existente = await tx.get(ref);
+      if (!existente.exists()) throw new Error('El abono ya no existe.');
+      const antes = existente.data();
+      tx.update(ref, { ...campos, updatedAt: serverTimestamp(), updatedBy: actor });
+      registrarHistorialAbono(tx, gid, ref.id, 'EDITADO', actor, antes, { ...antes, ...campos });
+    } else {
+      const nuevo = { ...campos, locked: true, createdBy: actor };
+      tx.set(ref, { ...nuevo, createdAt: serverTimestamp() });
+      registrarHistorialAbono(tx, gid, ref.id, 'CREADO', actor, null, nuevo);
     }
+  });
+  return ref.id;
+}
 
-    const fechas = Object.keys(itin).sort();
-    const registros = [];
-    let actsTotales = 0, actsConServicio = 0, actsConPax = 0;
+function registrarHistorialAbono(tx, gid, abonoId, accion, actor, antes, despues, origen = 'PORTAL'){
+  const referencia = doc(collection(db, 'grupos', gid, 'finanzas_abonos_historial'));
+  tx.set(referencia, { abonoId, accion, actor, antes, despues, origen, fechaEvento: serverTimestamp() });
+}
 
-    for (const fechaISO of fechas){
-      const acts = Array.isArray(itin[fechaISO]) ? itin[fechaISO] : [];
-      for (const a of acts){
-        actsTotales++;
+async function deleteAbono(gid, abonoId, origen = 'PORTAL'){
+  if (!state.is) throw new Error('Solo el staff puede eliminar abonos.');
+  const ref = doc(db, 'grupos', gid, 'finanzas_abonos', abonoId);
+  const actor = { uid: state.user.uid, email: (state.user.email || '').toLowerCase() };
+  return runTransaction(db, async tx => {
+    const existente = await tx.get(ref);
+    if (!existente.exists()) return false;
+    tx.delete(ref);
+    registrarHistorialAbono(tx, gid, abonoId, 'ELIMINADO', actor, existente.data(), null, origen);
+    return true;
+  });
+}
 
-        const nombreAct = (a.actividad || a.nombre || '').toString().trim();
-        if (!nombreAct) continue;
+async function abrirHistorialAbonos(gid){
+  if (!state.is) return;
+  const modal = document.getElementById('modalBack');
+  const body = document.getElementById('modalBody');
+  const panel = document.createElement('div');
+  panel.style.cssText = 'max-height:65vh;overflow:auto;display:grid;gap:.6rem';
+  panel.textContent = 'Cargando historial…';
+  document.getElementById('modalTitle').textContent = 'HISTORIAL DE ABONOS DEL GRUPO';
+  body.replaceChildren(panel);
+  document.getElementById('modalClose').onclick = () => { modal.style.display = 'none'; };
+  modal.style.display = 'flex';
 
-        // 1) Buscar servicio en catálogos (USANDO CACHE)
-        const svc = await findServicio(grupo.destino, nombreAct);
-        if (!svc){
-          D_FIN('suggestAbonosFromItin: sin servicio', { fecha:fechaISO, actividad:nombreAct });
-          continue;
-        }
-        actsConServicio++;
+  try {
+    const [historial, abonos] = await Promise.all([
+      getDocsFromServer(collection(db, 'grupos', gid, 'finanzas_abonos_historial')),
+      getDocsFromServer(collection(db, 'grupos', gid, 'finanzas_abonos'))
+    ]);
+    const eventos = historial.docs.map(registro => registro.data());
+    const instante = evento => evento.fechaEvento?.toMillis?.() ?? -Infinity;
+    eventos.sort((a, b) => instante(b) - instante(a));
 
-        // 2) Sólo servicios pagados en EFECTIVO
-        if (!metodoPagoEsEfectivoFromServicio(svc)){
-          D_FIN('suggestAbonosFromItin: servicio sin EFECTIVO', { fecha:fechaISO, actividad:nombreAct, svcId:svc.id });
-          continue;
-        }
-
-        // 3) Precio unitario
-        const { unit, moneda, fuente } = precioUnitarioFromServicio(svc);
-        if (!unit || unit <= 0){
-          D_FIN('suggestAbonosFromItin: servicio sin precio usable', {
-            fecha:fechaISO, actividad:nombreAct, svcId:svc.id, fuente
-          });
-          continue;
-        }
-
-        // 4) PAX base del grupo
-        const paxPlanBase = (grupo && (grupo.cantidadgrupo != null ? grupo.cantidadgrupo : paxOf(grupo))) || 0;
-        let paxUsado = paxPlanBase;
-
-        // Filtrado por adultos / estudiantes según nombre de la actividad
-        const nombreNorm = norm(nombreAct);
-        if (nombreNorm.includes('adult')){
-          paxUsado = Number(grupo.adultos || 0) || paxPlanBase;
-        } else if (nombreNorm.includes('estudiant')){
-          paxUsado = Number(grupo.estudiantes || 0) || paxPlanBase;
-        }
-
-        if (!paxUsado || paxUsado <= 0){
-          D_FIN('suggestAbonosFromItin: sin PAX usable', {
-            fecha:fechaISO, actividad:nombreAct, svcId:svc.id, paxPlanBase
-          });
-          continue;
-        }
-        actsConPax++;
-
-        // 5) tipoCobro: POR PERSONA vs POR GRUPO
-        const tipoCobroRaw  = (svc.tipoCobro || svc.tipo_cobro || '').toString();
-        const tipoCobroNorm = norm(tipoCobroRaw);
-        const esPorGrupo    = tipoCobroNorm.includes('grupo');   // ej: "POR GRUPO"
-        const factorCobro   = esPorGrupo ? 1 : paxUsado;
-        const etiquetaCant  = esPorGrupo ? '1 GRUPO' : `${paxUsado} PAX`;
-
-        const totalSug = unit * factorCobro;
-
-        // 6) Proveedor
-        const prov = (svc.proveedor || svc.prov || '').toString().trim();
-        if (!prov){
-          D_FIN('suggestAbonosFromItin: skip sin proveedor', {
-            fecha:fechaISO, actividad:nombreAct, svcId:svc.id
-          });
-          continue;
-        }
-
-        // 7) Texto de abono: actividad + fecha
-        const asunto = `${nombreAct.toUpperCase()} – ${dmy(fechaISO)}`;
-
-        // Comentario: "X PAX × VALOR" o "1 GRUPO × VALOR"
-        const comentarios = `${etiquetaCant} × ${unit.toLocaleString('es-CL')} ${moneda}`;
-
-        const registro = {
-          grupoId: grupo.id,
-          grupoNumero: grupo.numeroNegocio || '',
-          fecha: fechaISO,
-          fechaStr: dmy(fechaISO),
-          moneda,
-          valor: totalSug,
-          medio: 'EFECTIVO',
-
-          // Ya NO usamos estado PRECARGA/CONFIRMADA, sólo marcamos que es auto
-          autoCalc: true,
-
-          proveedor: prov,
-          asunto,
-          comentarios,
-
-          provWhitelistHit: prov,
-          refActs: [{
-            fecha: fechaISO,
-            actividad: nombreAct,
-            paxBase: paxPlanBase,
-            paxUsado,
-            tipoCobro: tipoCobroRaw || null,
-            factorCobro,
-            precioUnitario: unit,
-            moneda,
-            fuentePrecio: fuente
-          }]
-        };
-
-        registros.push(registro);
+    const primerEventoPorAbono = new Map();
+    for (const evento of eventos) primerEventoPorAbono.set(evento.abonoId, evento);
+    const anteriores = new Map(abonos.docs.map(registro => [registro.id, registro.data()]));
+    for (const [id, evento] of primerEventoPorAbono) {
+      anteriores.set(id, evento.antes);
+    }
+    for (const [abonoId, datos] of anteriores) {
+      if (!datos) continue;
+      eventos.push({
+        abonoId, accion: 'CREACIÓN REGISTRADA EN EL ABONO', actor: datos.createdBy,
+        fechaEvento: datos.createdAt, despues: datos
+      });
+      if (datos.updatedAt) {
+        eventos.push({
+          abonoId, accion: 'ÚLTIMA EDICIÓN PREVIA REGISTRADA', actor: datos.updatedBy,
+          fechaEvento: datos.updatedAt, despues: datos
+        });
       }
     }
+    eventos.sort((a, b) => instante(b) - instante(a));
 
-    D_FIN('suggestAbonosFromItin: fin', {
-      totalAct: actsTotales,
-      conServicio: actsConServicio,
-      conPax: actsConPax,
-      sugeridos: registros.length
+    const fechaHora = new Intl.DateTimeFormat('es-CL', {
+      timeZone: 'America/Santiago', dateStyle: 'short', timeStyle: 'medium'
     });
-    return registros;
-  }catch(e){
-    console.error('[suggestAbonosFromItin]', e);
-    return [];
+    const descripcion = abono => [
+      abono.asunto || abono.detalle || abono.concepto || 'Abono',
+      abono.fecha ? 'Fecha del abono ' + dmy(abono.fecha) : '',
+      abono.valor == null ? '' : [abono.moneda, fmtCL(abono.valor)].filter(Boolean).join(' '),
+      abono.medio,
+      abono.coordinadorId && 'Recibió ' + (
+        state.coordinadores.find(c => c.id === abono.coordinadorId)?.nombre || abono.coordinadorId
+      ),
+      abono.comentarios
+    ].filter(Boolean).join(' · ');
+
+    panel.replaceChildren();
+    if (!eventos.length) panel.textContent = 'Este grupo aún no tiene historial de abonos.';
+    for (const evento of eventos) {
+      const tarjeta = document.createElement('article');
+      tarjeta.className = 'card';
+      const titulo = document.createElement('strong');
+      titulo.textContent = evento.accion + (
+        evento.origen === 'RESTABLECER_VIAJE' ? ' AL RESTABLECER EL VIAJE' : ''
+      );
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = [
+        evento.fechaEvento?.toDate ? fechaHora.format(evento.fechaEvento.toDate()) : 'Fecha sin registro',
+        evento.actor?.email || evento.actor?.uid || 'Usuario sin registro',
+        'ID ' + evento.abonoId
+      ].join(' · ');
+      tarjeta.append(titulo, meta);
+      for (const [etiqueta, datos] of [['Antes', evento.antes], ['Después', evento.despues]]) {
+        if (!datos) continue;
+        const fila = document.createElement('div');
+        fila.textContent = (evento.accion === 'EDITADO' ? etiqueta + ' · ' : '') + descripcion(datos);
+        tarjeta.append(fila);
+      }
+      panel.append(tarjeta);
+    }
+  } catch (error) {
+    console.error('[FIN] No se pudo cargar el historial de abonos', error);
+    panel.textContent = 'No se pudo cargar el historial de abonos. Revisa los permisos e inténtalo nuevamente.';
   }
 }
 
@@ -13625,7 +13503,11 @@ async function wipeViajeCollection(grupoId, nombre, soloLectura) {
   if (soloLectura) return snapshot.size;
 
   for (const registro of snapshot.docs) {
-    await deleteDoc(registro.ref);
+    if (nombre === 'finanzas_abonos') {
+      await deleteAbono(grupoId, registro.id, 'RESTABLECER_VIAJE');
+    } else {
+      await deleteDoc(registro.ref);
+    }
   }
 
   if (!(await getDocsFromServer(coleccion)).empty) {
@@ -13880,82 +13762,6 @@ function totalesPorMoneda(items){
 }
 
 
-async function cargarAbonosSugeridos(g) {
-  const snapshot = await getDocsFromServer(collection(db, 'grupos', g.id, 'finanzas_abonos'));
-  const abonos = snapshot.docs.map(registro => registro.data());
-  let guardados = 0;
-  const sugeridos = await suggestAbonosFromItin(g) || [];
-  D_FIN('renderFinanzas: sugeridos calculados', {
-    grupoId: g?.id,
-    sugeridos: sugeridos.length
-  });
-
-  if (sugeridos.length){
-    const yaExiste = (sug)=>{
-      const refSug   = (Array.isArray(sug.refActs) && sug.refActs[0]) || {};
-      const fSugRaw  = refSug.fechaISO || sug.fecha;
-      const actSug   = (refSug.actividad || '').toString();
-      const provSug  = (sug.provWhitelistHit || '').toString().toUpperCase();
-      const monSug   = (sug.moneda || '').toString().toUpperCase();
-      const valSug   = Number(sug.valor || 0);
-      const fSugISO  = toISO(fSugRaw || '');
-
-      return abonos.some(a=>{
-        const refA   = (Array.isArray(a.refActs) && a.refActs[0]) || {};
-        const fARaw  = refA.fechaISO || a.fecha;
-        const actA   = (refA.actividad || '').toString();
-        const provA  = (a.provWhitelistHit || '').toString().toUpperCase();
-        const monA   = (a.moneda || '').toString().toUpperCase();
-        const valA   = Number(a.valor || 0);
-        const fAISO  = toISO(fARaw || '');
-
-        // (1) Coincidencia fuerte por proveedor + actividad + fecha
-        if (provA && provA === provSug && fAISO === fSugISO && actA === actSug) return true;
-
-        // (2) Fallback: mismo asunto + fecha + moneda + valor
-        if (
-          fAISO === fSugISO &&
-          monA === monSug &&
-          valA === valSug &&
-          String(a.asunto || '') === String(sug.asunto || '')
-        ) return true;
-
-        return false;
-      });
-    };
-
-    for (const sug of sugeridos){
-      if (yaExiste(sug)){
-        D_FIN('renderFinanzas: sugerido ya existe, omitido', {
-          grupoId: g?.id,
-          asunto: sug.asunto,
-          fecha: sug.fecha,
-          moneda: sug.moneda,
-          valor: sug.valor
-        });
-        continue;
-      }
-
-      const id = await saveAbono(g.id, sug);
-      const saved = { id, ...sug };
-      abonos.push(saved);
-
-      D_FIN('renderFinanzas: abono sugerido GUARDADO', {
-        grupoId: g?.id,
-        abonoId: id,
-        asunto: sug.asunto,
-        fecha: sug.fecha,
-        moneda: sug.moneda,
-        valor: sug.valor
-      });
-      guardados++;
-    }
-  }else{
-    D_FIN('renderFinanzas: no llegaron sugerencias', { grupoId: g?.id });
-  }
-  return guardados;
-}
-
 async function renderFinanzas(g, pane){
   const cid = coordinadorCierreActual();
   const vistaTodos = state.is && !cid;
@@ -14053,10 +13859,8 @@ async function renderFinanzas(g, pane){
       <h4>ABONOS ${state.is?'<span class="muted">(STAFF PUEDE EDITAR)</span>':''}</h4>
       ${state.is ? `
         <div class="rowflex" style="margin:.4rem 0;gap:.4rem;flex-wrap:wrap">
-          <button id="btnNewAbono"         class="btn ok">NUEVO ABONO</button>
-          ${vistaTodos ? '' : `
-          <button id="btnReloadAbonosAuto" class="btn sec">CARGAR SUGERIDOS</button>
-          <button id="btnResetAbonosAuto" class="btn warn">RESET AUTO</button>`}
+          <button id="btnNewAbono" class="btn ok">NUEVO ABONO</button>
+          <button id="btnHistorialAbonos" class="btn sec">HISTORIAL DE ABONOS</button>
         </div>` : ''}
       ${vistaTodos ? '<p class="meta">Selecciona un coordinador para ver su resumen y cierre financiero.</p>' : ''}
       <div id="abonosList" style="display:grid;gap:.4rem"></div>
@@ -14083,14 +13887,6 @@ async function renderFinanzas(g, pane){
           <div>
             <strong>${escapeHTMLServicio(String(a.asunto || a.detalle || a.concepto || 'Abono'))}</strong>
           </div>
-          ${editable && (a.coordinadorId || cid) ? `
-            <button
-              class="btn sec btnLock"
-              title="${a.locked ? 'Desbloquear abono (requiere clave)' : 'Marcar como confirmado / bloquear'}"
-            >
-              ${a.locked ? '🔒' : '🔓'}
-            </button>
-          ` : ''}
         </div>
         ${vistaTodos ? `<div class="meta">RECIBIÓ: ${escapeHTMLServicio(nombreCoord)}</div>` : ''}
         <div class="meta">
@@ -14106,7 +13902,7 @@ async function renderFinanzas(g, pane){
           ? `<div class="meta" style="white-space:pre-wrap">${escapeHTMLServicio(String(a.comentarios || ''))}</div>`
           : ''
         }
-        ${(editable && !a.locked) ? `
+        ${editable ? `
           <div class="rowflex" style="margin-top:.4rem;gap:.4rem;flex-wrap:wrap">
             <button class="btn sec btnEdit">EDITAR</button>
             <button class="btn warn btnDel">ELIMINAR</button>
@@ -14115,112 +13911,33 @@ async function renderFinanzas(g, pane){
       `;
 
       if (editable){
-        const bLock = card.querySelector('.btnLock');
-        if (bLock) bLock.onclick = async ()=>{
-          try{
-            if (!a.locked){
-              // Bloquear (CONFIRMAR) abono
-              if (!confirm('Este abono quedará CONFIRMADO y no se podrá editar ni eliminar sin clave. ¿Continuar?')) return;
-              await saveAbono(g.id, { ...a, locked:true });
-              a.locked = true;
-            } else {
-              // Desbloquear abono: pide PIN
-              const pin = prompt('Para desbloquear este abono ingresa la clave:');
-              if (pin === null) return; // cancelado
-              if (pin !== ABONO_UNLOCK_PIN){
-                alert('Clave incorrecta.');
-                return;
-              }
-              await saveAbono(g.id, { ...a, locked:false });
-              a.locked = false;
-            }
-            await renderFinanzas(g, pane);
-          }catch(e){
-            console.error(e);
-            alert('No se pudo actualizar el estado de bloqueo de este abono.');
-          }
-        };
+        card.querySelector('.btnEdit').onclick = () =>
+          openAbonoEditor(g, a, () => renderFinanzas(g, pane));
 
-        // Solo se puede EDITAR / ELIMINAR si el abono NO está bloqueado
-        if (!a.locked){
-          const bE = card.querySelector('.btnEdit');
-          if (bE) bE.onclick = async ()=>{
-            await openAbonoEditor(g, a, (updated)=>{
-              void renderFinanzas(g, pane);
-            });
-          };
-
-          const bD = card.querySelector('.btnDel');
-          if (bD) bD.onclick = async ()=>{
-            if (!confirm('¿Eliminar abono?')) return;
+        const eliminar = card.querySelector('.btnDel');
+        eliminar.onclick = async () => {
+          if (!confirm('¿Eliminar abono?')) return;
+          eliminar.disabled = true;
+          try {
             await deleteAbono(g.id, a.id);
-            const i = items.findIndex(x=>x.id===a.id);
-            if (i>=0) items.splice(i,1);
-            renderAbonosList(items);
-            await renderFinanzas(g, pane);
-          };
-        }
+          } catch (error) {
+            console.error('[FIN] No se pudo eliminar el abono', error);
+            alert('No se pudo eliminar el abono.');
+            eliminar.disabled = false;
+            return;
+          }
+          await renderFinanzas(g, pane);
+        };
       }
-
 
       cont.appendChild(card);
     });
   };
 
   if (state.is){
-    const btnNew    = boxAb.querySelector('#btnNewAbono');
-    const btnReload = boxAb.querySelector('#btnReloadAbonosAuto');
-    const btnReset  = boxAb.querySelector('#btnResetAbonosAuto');
-
-    // NUEVO ABONO (igual que antes)
-    if (btnNew) btnNew.onclick = async ()=>{
-      await openAbonoEditor(g, null, async (saved)=>{
-        abonos.unshift(saved);
-        renderAbonosList(abonos);
-        await renderFinanzas(g, pane);
-      });
-    };
-
-    // Abrir Finanzas solo consulta. Las sugerencias se guardan desde este botón.
-    if (btnReload) btnReload.onclick = async () => {
-      if (btnReload.disabled || !state.is) return;
-      btnReload.disabled = true;
-      try {
-        const guardados = await cargarAbonosSugeridos(g);
-        await renderFinanzas(g, pane);
-        showFlash(guardados ? `ABONOS SUGERIDOS GUARDADOS: ${guardados}` : 'SIN NUEVOS ABONOS SUGERIDOS', 'ok');
-      } catch (error) {
-        console.error('[FIN] No se pudieron cargar todos los abonos sugeridos', error);
-        alert('No se pudieron guardar todas las sugerencias. Puedes volver a intentarlo.');
-      } finally {
-        btnReload.disabled = false;
-      }
-    };
-
-    // RESET AUTO: borra los abonos automáticos sin confirmar
-    if (btnReset) btnReset.onclick = async ()=>{
-      if (!confirm('Esto eliminará todos los abonos automáticos NO confirmados. ¿Continuar?')) return;
-
-      try{
-        const actuales = await loadAbonos(g.id);
-        const aBorrar = actuales.filter(a=>a.autoCalc && !a.locked);
-
-        for (const a of aBorrar){
-          await deleteAbono(g.id, a.id);
-        }
-
-        D_FIN('renderFinanzas: reset auto abonos', {
-          grupoId: g?.id,
-          borrados: aBorrar.length
-        });
-      }catch(e){
-        console.error(e);
-        alert('No se pudo resetear los abonos automáticos.');
-        return;
-      }
-
-      await renderFinanzas(g, pane);
-    };
+    boxAb.querySelector('#btnHistorialAbonos').onclick = () => abrirHistorialAbonos(g.id);
+    boxAb.querySelector('#btnNewAbono').onclick = () =>
+      openAbonoEditor(g, null, () => renderFinanzas(g, pane));
   }
   renderAbonosList(abonos);
   if (vistaTodos || !gastosRegistrados) {
@@ -14354,7 +14071,7 @@ async function renderFinanzas(g, pane){
         const pin = (snapInput.value || '').trim();
 
         // Usamos el mismo PIN que para desbloquear abonos
-        if (pin !== ABONO_UNLOCK_PIN){
+        if (pin !== FIN_SNAPSHOT_PIN){
           alert('Clave incorrecta.');
           return;
         }
@@ -14514,7 +14231,7 @@ async function renderFinanzas(g, pane){
 
       const pin = prompt('PIN STAFF para marcar/desmarcar la FOTO de finanzas:');
       // Usamos la misma clave que para abonos bloqueados
-      if (pin !== ABONO_UNLOCK_PIN){
+      if (pin !== FIN_SNAPSHOT_PIN){
         alert('PIN incorrecto.');
         ev.target.checked = !checked;
         return;
@@ -14796,7 +14513,6 @@ async function openAbonoEditor(g, abono, onSaved){
     asunto:'', comentarios:'', moneda:'CLP', valor:'',
     fecha: todayISO(), medio:'CTA CTE',
     autoCalc:false,
-    locked:false,
     provWhitelistHit:null,
     refActs:[]
   };
@@ -14823,16 +14539,6 @@ async function openAbonoEditor(g, abono, onSaved){
     <div class="rowflex" style="margin-top:.5rem">
       <textarea id="abCom" placeholder="COMENTARIOS" style="width:100%">${escapeHTMLServicio(seed.comentarios || '')}</textarea>
     </div>
-    <div class="rowflex" style="margin-top:.5rem;gap:.5rem;flex-wrap:wrap;align-items:center">
-      <label class="meta" style="display:flex;align-items:center;gap:.4rem">
-        <input id="abLock" type="checkbox"${seed.locked ? ' checked' : ''}/>
-        MARCAR COMO CONFIRMADO / INAMOVIBLE
-      </label>
-      ${seed.autoCalc ? `
-        <span class="badge" style="background:#1d4ed8;color:#fff">
-          AUTO (SUGERIDO)
-        </span>` : ''}
-    </div>
     <div class="rowflex" style="margin-top:.6rem">
       <button id="abSave" class="btn ok">${isEdit?'GUARDAR':'CREAR'}</button>
     </div>
@@ -14849,7 +14555,6 @@ async function openAbonoEditor(g, abono, onSaved){
       fecha: toISO(body.querySelector('#abFec').value||todayISO()),
       medio: (body.querySelector('#abMed').value||'').trim() || 'CTA CTE',
       autoCalc: !!seed.autoCalc,
-      locked: !!body.querySelector('#abLock').checked,
       provWhitelistHit: seed.provWhitelistHit || null,
       refActs: Array.isArray(seed.refActs)? seed.refActs : []
     };
