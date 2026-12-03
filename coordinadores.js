@@ -13010,7 +13010,7 @@ async function renderGastos(g, pane, paneRef){
     }catch(e){ console.error(e); alert('NO FUE POSIBLE GUARDAR EL GASTO.'); }finally{ btn.disabled=false; }
   };
 
-  const hits = await loadGastosList(g, listBox, coordId, pane);
+  const hits = await loadGastosList(g, listBox, coordId, paneRef);
   return hits;
 }
 
@@ -14602,10 +14602,139 @@ function ensureGastosCompactCSS(){
     .table.gastos th, .table.gastos td{ padding: 6px 10px; }
     .table.gastos select{ padding: 4px 8px; font-size: .95rem; }
     .totline.gastos{ padding: 6px 10px; font-size: .95rem; }
+    table.table.gastos td { white-space: normal; overflow-wrap: anywhere; }
+    table.table.gastos td[data-label="ASUNTO"] { line-height: 1.35; }
+    table.table.gastos select { max-width: 100%; }
+    .gastos-acciones { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem .55rem; }
+    @media (min-width: 681px) {
+      table.table.gastos thead, table.table.gastos tbody { min-width: 610px; }
+      table.table.gastos th:first-child, table.table.gastos td:first-child { width: 29%; }
+      table.table.gastos th:nth-last-child(4), table.table.gastos td:nth-last-child(4) { width: 9%; }
+      table.table.gastos th:nth-last-child(2), table.table.gastos td:nth-last-child(2) { width: 18%; }
+      table.table.gastos th:last-child, table.table.gastos td:last-child { width: 17%; }
+    }
+
   `;
   document.head.appendChild(s);
 }
 
+
+function abrirEditorGasto(g, coordId, gasto, paneRef) {
+  const usuario = auth.currentUser;
+  const correo = String(usuario?.email || '').toLowerCase();
+  if (!state.is || !STAFF_EMAILS.has(correo)) return;
+
+  const dialogo = document.createElement('dialog');
+  dialogo.setAttribute('aria-label', 'Editar gasto');
+  dialogo.style.width = 'min(420px, calc(100% - 2rem))';
+  dialogo.innerHTML = `
+    <form>
+      <h3>Editar gasto</h3>
+      <p><label>Asunto<br><textarea name="asunto" rows="2" required></textarea></label></p>
+      <p><label>Moneda<br>
+        <select name="moneda" required>
+          <option value="CLP">CLP</option>
+          <option value="USD">USD</option>
+          <option value="BRL">BRL</option>
+          <option value="ARS">ARS</option>
+        </select>
+      </label></p>
+      <p><label>Valor<br><input name="valor" type="number" step="any" required></label></p>
+      <p role="alert" hidden></p>
+      <button type="button" class="btn" data-cancelar>Cancelar</button>
+      <button type="submit" class="btn ok">Guardar cambios</button>
+    </form>`;
+
+  const form = dialogo.querySelector('form');
+  const error = form.querySelector('[role="alert"]');
+  const cancelar = form.querySelector('[data-cancelar]');
+  const guardar = form.querySelector('[type="submit"]');
+  form.elements.asunto.value = gasto.asunto ?? '';
+  form.elements.moneda.value = String(gasto.moneda ?? '').toUpperCase();
+  form.elements.valor.value = gasto.valor ?? '';
+
+  cancelar.onclick = () => dialogo.close();
+  dialogo.addEventListener('cancel', event => {
+    if (guardar.disabled) event.preventDefault();
+  });
+  dialogo.addEventListener('close', () => dialogo.remove(), { once: true });
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    error.hidden = true;
+    const datos = {
+      asunto: form.elements.asunto.value.trim(),
+      moneda: form.elements.moneda.value,
+      valor: form.elements.valor.valueAsNumber
+    };
+
+    if (!datos.asunto || !datos.moneda || !Number.isFinite(datos.valor) || !datos.valor) {
+      error.textContent = 'Completa el asunto, la moneda y un valor distinto de cero.';
+      error.hidden = false;
+      return;
+    }
+
+    guardar.disabled = cancelar.disabled = true;
+    let actualizado;
+    try {
+      if (auth.currentUser?.uid !== usuario.uid || !state.is) {
+        throw new Error('La sesión cambió. Vuelve a abrir el gasto.');
+      }
+
+      const ref = doc(db, 'coordinadores', coordId, 'gastos', gasto.id);
+      actualizado = await runTransaction(db, async tx => {
+        const actual = (await tx.get(ref)).data();
+        if (!actual || actual.grupoId !== g.id) {
+          throw new Error('Este gasto ya no está disponible en el grupo.');
+        }
+
+        const cambios = {};
+        for (const [campo, valor] of Object.entries(datos)) {
+          if (valor === gasto[campo] || valor === actual[campo]) continue;
+          if (actual[campo] !== gasto[campo]) {
+            throw new Error('El gasto cambió mientras lo editabas. Cierra y vuelve a abrirlo.');
+          }
+          cambios[campo] = valor;
+        }
+
+        const campos = Object.keys(cambios);
+        if (!campos.length) return false;
+
+        tx.update(ref, {
+          ...cambios,
+          editadoAt: serverTimestamp(),
+          editadoBy: correo,
+          editadoCampos: campos
+        });
+        return true;
+      });
+    } catch (e) {
+      console.error(e);
+      error.textContent = e.code === 'permission-denied'
+        ? 'Tu cuenta no tiene permiso para guardar estos cambios.'
+        : e.message || 'No se pudo guardar el gasto.';
+      error.hidden = false;
+      guardar.disabled = cancelar.disabled = false;
+      return;
+    }
+
+    dialogo.close();
+    if (!actualizado) return;
+    showFlash('GASTO ACTUALIZADO', 'ok');
+
+    if (paneRef?.isConnected) {
+      try {
+        await renderFinanzas(g, paneRef);
+      } catch (e) {
+        console.error(e);
+        showFlash('GASTO GUARDADO. VUELVE A ABRIR FINANZAS PARA ACTUALIZAR LOS SALDOS.', 'err');
+      }
+    }
+  };
+
+  document.body.appendChild(dialogo);
+  dialogo.showModal();
+}
 
 async function loadGastosList(g, box, coordId, paneRef){
   // leer gastos de ese coordinador (orden creación desc)
@@ -14619,8 +14748,8 @@ async function loadGastosList(g, box, coordId, paneRef){
     const x = d.data() || {};
     if (x.grupoId === g.id){
       list.push({
-        id: d.id,
         ...x,
+        id: d.id,
         estado: String(x.estado || 'GUARDADO').toUpperCase()
       });
     }
@@ -14727,7 +14856,30 @@ async function loadGastosList(g, box, coordId, paneRef){
 
     const tdComp = document.createElement('td');
     tdComp.setAttribute('data-label','COMPROBANTE');
-    tdComp.innerHTML = x.imgUrl ? `<a href="${x.imgUrl}" target="_blank">VER</a>` : '—';
+    const acciones = document.createElement('span');
+    acciones.className = 'gastos-acciones';
+
+    if (x.imgUrl) {
+      const ver = document.createElement('a');
+      ver.href = x.imgUrl;
+      ver.target = '_blank';
+      ver.rel = 'noopener noreferrer';
+      ver.textContent = 'VER';
+      acciones.appendChild(ver);
+    } else {
+      acciones.append('—');
+    }
+
+    if (state.is) {
+      const editar = document.createElement('button');
+      editar.type = 'button';
+      editar.className = 'btn';
+      editar.textContent = 'EDITAR';
+      editar.onclick = () => abrirEditorGasto(g, coordId, x, paneRef);
+      acciones.appendChild(editar);
+    }
+
+    tdComp.appendChild(acciones);
 
     tr.appendChild(tdAsu);
     if (showAutor) tr.appendChild(tdAut);
