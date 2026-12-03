@@ -1,3 +1,5 @@
+import { abrirDetalleDietas } from './coordinacion-general-manifiesto.js?v=1';
+
 function elemento(tipo, texto = '') {
   const nodo = document.createElement(tipo);
   nodo.textContent = texto;
@@ -109,7 +111,7 @@ export function mostrarHoteles({ api, destino, panel, vigente }) {
   void cargar();
 }
 
-export function mostrarComidas({ api, destino, grupoId, panel, vigente }) {
+export function mostrarComidas({ api, destino, grupoId, grupoNombre, panel, vigente }) {
   panel.replaceChildren();
   if (!grupoId) return;
   const fecha = fechaOperacion();
@@ -144,6 +146,23 @@ export function mostrarComidas({ api, destino, grupoId, panel, vigente }) {
         ].filter(Boolean).join(' · ')));
       }
       detalle.append(lista);
+      if (datos.personas.length) {
+        const personas = datos.personas.map(persona => {
+          const requisitos = [...new Set([...(persona.tipos || []), ...(persona.restricciones || [])].filter(Boolean))];
+          const alergias = [...new Set((persona.alergias || []).map(alergia =>
+            typeof alergia === 'string' ? alergia : alergia?.alimento || alergia?.detalle
+          ).filter(Boolean))];
+          const detalles = [];
+          if (requisitos.length) detalles.push('Dietas y restricciones: ' + requisitos.join(', '));
+          if (alergias.length) detalles.push('Alergias alimentarias: ' + alergias.join(', '));
+          if (persona.detalle) detalles.push('Observaciones alimentarias: ' + persona.detalle);
+          if (!detalles.length) detalles.push('Detalle por confirmar en ficha.');
+          return { nombre: persona.nombre || 'Nombre no registrado', detalles };
+        });
+        detalle.append(boton('Ver personas con dietas y alergias', () => {
+          if (vigente()) abrirDetalleDietas({ personas }, grupoNombre);
+        }));
+      }
       if (datos.comidas.length) detalle.append(boton('Copiar planificación del grupo', async () => {
         const lineas = [`Comidas especiales · ${fecha.value.split('-').reverse().join('/')}`,
           ...datos.comidas.map(comida => [comida.hora, comida.tipo, comida.lugar || 'Lugar por confirmar',
@@ -235,7 +254,7 @@ export function mostrarComidasDestino({ api, destino, panel, vigente }) {
   }).catch(error => { if (vigente()) estado.textContent = error.message; });
   grupo.addEventListener('change', () => {
     const actual = ++seleccion;
-    mostrarComidas({ api, destino, grupoId: grupo.value, panel: porGrupo,
+    mostrarComidas({ api, destino, grupoId: grupo.value, grupoNombre: grupo.selectedOptions[0]?.text, panel: porGrupo,
       vigente: () => vigente() && actual === seleccion });
   });
 }
