@@ -5581,6 +5581,7 @@ function resumirFichasNomina(fichas) {
   let dietas = 0;
   let alergias = 0;
   let sinConsultar = 0;
+  const personas = [];
 
   for (const ficha of fichas) {
     if (!ficha) {
@@ -5612,12 +5613,107 @@ function resumirFichasNomina(fichas) {
     dietas++;
     if (!categorias.size) categorias.add('POR REVISAR EN FICHA');
     for (const categoria of categorias) tipos.set(categoria, (tipos.get(categoria) || 0) + 1);
+
+    const detalles = [];
+    const requisitos = [...categorias].filter(categoria =>
+      categoria !== 'ALERGIA ALIMENTARIA' && categoria !== 'POR REVISAR EN FICHA'
+    );
+    if (requisitos.length) detalles.push('Dietas y restricciones: ' + requisitos.join(', '));
+    const alergiasInformadas = [...new Set(alimentos.map(valor =>
+      String(typeof valor === 'string' ? valor : valor?.alimento || valor?.detalle || '').trim()
+    ).filter(Boolean))];
+    if (categorias.has('ALERGIA ALIMENTARIA')) {
+      detalles.push('Alergias alimentarias: ' + (alergiasInformadas.join(', ') || 'alimento por confirmar en ficha'));
+    }
+    const observaciones = String(alimentacion.detalle || salud.dietaDetalle || '').trim();
+    if (observaciones) detalles.push('Observaciones alimentarias: ' + observaciones);
+    if (!detalles.length) detalles.push('Dieta especial informada. Detalle por confirmar en ficha.');
+    personas.push({ nombre: ficha.nombreCompleto || 'Nombre no registrado', detalles });
   }
 
-  return { completas, pendientes, dietas, alergias, sinConsultar, tipos };
+  return { completas, pendientes, dietas, alergias, sinConsultar, tipos, personas };
 }
 
-async function renderMetricasNomina(nomina, bloque) {
+function abrirDetalleDietas(resumen, nombreGrupo) {
+  const dialogo = document.createElement('dialog');
+  dialogo.setAttribute('aria-label', 'Dietas especiales y alergias alimentarias');
+  dialogo.style.cssText = 'width:min(680px,calc(100% - 2rem));max-height:85vh;overflow:auto;padding:1rem';
+  const titulo = document.createElement('h3');
+  titulo.textContent = 'Dietas especiales y alergias alimentarias';
+
+  const personas = [...resumen.personas].sort((a, b) =>
+    a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' })
+  );
+  const listado = document.createElement('ol');
+  const encabezado = ['Dietas especiales y alergias alimentarias', nombreGrupo].filter(Boolean).join(' · ');
+  const estado = document.createElement('p');
+  estado.setAttribute('role', 'status');
+  const copiaManual = document.createElement('textarea');
+  copiaManual.setAttribute('aria-label', 'Texto para copiar');
+  copiaManual.readOnly = true;
+  copiaManual.hidden = true;
+  copiaManual.rows = 7;
+  copiaManual.style.width = '100%';
+
+  function botonCopiar(etiqueta, texto) {
+    const boton = document.createElement('button');
+    boton.type = 'button';
+    boton.className = 'btn sec';
+    boton.textContent = etiqueta;
+    boton.onclick = async () => {
+      copiaManual.hidden = true;
+      try {
+        await navigator.clipboard.writeText(texto);
+        estado.textContent = 'Copiado. Pega el texto en el correo o WhatsApp.';
+      } catch {
+        copiaManual.value = texto;
+        copiaManual.hidden = false;
+        copiaManual.focus();
+        copiaManual.select();
+        estado.textContent = 'Texto seleccionado. Presiona Ctrl+C o usa Copiar en tu teléfono.';
+      }
+    };
+    return boton;
+  }
+
+  for (const persona of personas) {
+    const item = document.createElement('li');
+    item.style.marginBottom = '.8rem';
+    const nombre = document.createElement('strong');
+    nombre.textContent = persona.nombre;
+    const detalle = document.createElement('p');
+    detalle.style.whiteSpace = 'pre-line';
+    detalle.textContent = persona.detalles.join('\n');
+    item.append(nombre, detalle, botonCopiar('Copiar esta persona',
+      [encabezado, persona.nombre, ...persona.detalles].join('\n')));
+    listado.append(item);
+  }
+
+  const cerrar = document.createElement('button');
+  cerrar.type = 'button';
+  cerrar.className = 'btn';
+  cerrar.textContent = 'Cerrar';
+  cerrar.onclick = () => dialogo.close();
+  dialogo.addEventListener('close', () => dialogo.remove(), { once: true });
+
+  dialogo.append(titulo, listado);
+  if (resumen.sinConsultar) {
+    const aviso = document.createElement('p');
+    aviso.textContent = `Listado parcial. Hay ${resumen.sinConsultar} ficha(s) sin consultar.`;
+    dialogo.append(aviso);
+  }
+
+  const textoCompleto = [
+    encabezado,
+    ...personas.map(persona => [persona.nombre, ...persona.detalles].join('\n')),
+    ...(resumen.sinConsultar ? [`Listado parcial: ${resumen.sinConsultar} ficha(s) sin consultar.`] : [])
+  ].join('\n\n');
+  dialogo.append(botonCopiar('Copiar listado', textoCompleto), cerrar, estado, copiaManual);
+  document.body.append(dialogo);
+  dialogo.showModal();
+}
+
+async function renderMetricasNomina(nomina, bloque, nombreGrupo) {
   const metricas = document.createElement('section');
   metricas.className = 'card';
 
@@ -5649,6 +5745,14 @@ async function renderMetricasNomina(nomina, bloque) {
   const fichas = document.createElement('p');
   fichas.textContent = `Fichas completas ${resumen.completas} · Pendientes ${resumen.pendientes} · Alergias alimentarias ${resumen.alergias}`;
   metricas.append(fichas);
+  if (resumen.personas.length) {
+    const ver = document.createElement('button');
+    ver.type = 'button';
+    ver.className = 'btn sec';
+    ver.textContent = 'Ver personas con dietas y alergias';
+    ver.onclick = () => abrirDetalleDietas(resumen, nombreGrupo);
+    metricas.append(ver);
+  }
 
   if (resumen.sinConsultar) {
     const aviso = document.createElement('p');
@@ -6066,7 +6170,7 @@ async function renderNominaCoordinador(g, pane, refrescar = false) {
       ? `Integrantes · ${pasajeros.length}`
       : 'Sin integrantes disponibles.';
 
-    void renderMetricasNomina(nomina, bloque);
+    void renderMetricasNomina(nomina, bloque, nombreOperativoGrupo(g));
 
     for (const pasajero of pasajeros) {
       const fila = document.createElement('div');
