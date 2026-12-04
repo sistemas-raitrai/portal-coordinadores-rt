@@ -515,6 +515,42 @@ function buildSection(
   `;
 }
 
+let bibliotecaXlsNomina;
+
+function cargarBibliotecaXlsNomina() {
+  bibliotecaXlsNomina ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.onload = () => window.XLSX ? resolve(window.XLSX) : reject(new Error('Excel no está disponible.'));
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('No se pudo cargar el exportador Excel.'));
+    };
+    document.head.append(script);
+  }).catch(error => {
+    bibliotecaXlsNomina = undefined;
+    throw error;
+  });
+  return bibliotecaXlsNomina;
+}
+
+async function exportarNominaXls({ destino, grupoId, vigente }) {
+  const [XLSX, { filas, numeroNegocio }] = await Promise.all([
+    cargarBibliotecaXlsNomina(),
+    apiPasajeros('exportarNominaCoordinacionGeneral', { destino, grupoId })
+  ]);
+  if (!vigente()) return;
+  if (!filas.length) throw new Error('Este grupo no tiene pasajeros para exportar.');
+  const encabezados = ['Nombre', 'Apellido', 'Número de Documento', 'Fecha de nacimiento',
+    'nombre del contrato', 'sexo', 'acompañante'];
+  const hoja = XLSX.utils.aoa_to_sheet([encabezados, ...filas]);
+  hoja['!cols'] = [24, 26, 24, 22, 24, 14, 16].map(wch => ({ wch }));
+  const libro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(libro, hoja, 'Nómina');
+  const contrato = String(numeroNegocio).replace(/[^a-z0-9_-]+/gi, '-');
+  XLSX.writeFile(libro, `Nomina-${contrato || 'grupo'}.xls`, { bookType: 'biff8' });
+}
+
 async function cargarPasajeros() {
   const request = nuevaVista();
   const resultado = $('resultado');
@@ -540,6 +576,7 @@ async function cargarPasajeros() {
       const manifiesto = document.createElement('button');
       manifiesto.type = 'button';
       manifiesto.textContent = 'Abrir manifiesto';
+      manifiesto.className = 'cg-nomina-manifiesto';
       const usuario = account;
       const vista = vistaCoordinadorId;
       const vigente = () => request === generation && usuario === account && vista === vistaCoordinadorId;
@@ -551,7 +588,28 @@ async function cargarPasajeros() {
           cargar: () => apiPasajeros('manifiestoCoordinacionGeneral', { destino, grupoId })
         });
       };
-      resultado.append(manifiesto);
+      const acciones = document.createElement('div');
+      acciones.className = 'cg-nomina-acciones';
+      const exportar = document.createElement('button');
+      exportar.type = 'button';
+      exportar.textContent = 'Exportar lista XLS';
+      const estadoExportacion = document.createElement('div');
+      estadoExportacion.setAttribute('role', 'status');
+      exportar.onclick = async () => {
+        if (!vigente()) return;
+        exportar.disabled = true;
+        estadoExportacion.textContent = 'Preparando XLS…';
+        try {
+          await exportarNominaXls({ destino, grupoId, vigente });
+          if (vigente()) estadoExportacion.textContent = '';
+        } catch (error) {
+          if (vigente()) estadoExportacion.textContent = error.message || 'No se pudo exportar la lista.';
+        } finally {
+          exportar.disabled = false;
+        }
+      };
+      acciones.append(manifiesto, exportar, estadoExportacion);
+      resultado.append(acciones);
     }
 
     for (const pasajero of pasajeros) {
