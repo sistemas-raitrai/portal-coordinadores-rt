@@ -539,16 +539,29 @@ async function exportarNominaXls({ destino, grupoId, vigente }) {
     cargarBibliotecaXlsNomina(),
     apiPasajeros('exportarNominaCoordinacionGeneral', { destino, grupoId })
   ]);
+
   if (!vigente()) return;
   if (!filas.length) throw new Error('Este grupo no tiene pasajeros para exportar.');
-  const encabezados = ['Nombre', 'Apellido', 'Número de Documento', 'Fecha de nacimiento',
-    'nombre del contrato', 'sexo', 'acompañante'];
+
+  const encabezados = [
+    'Nombre',
+    'Apellido',
+    'Número de Documento',
+    'Fecha de nacimiento',
+    'nombre del contrato',
+    'sexo',
+    'acompañante',
+    'Colegio'
+  ];
+
   const hoja = XLSX.utils.aoa_to_sheet([encabezados, ...filas]);
-  hoja['!cols'] = [24, 26, 24, 22, 24, 14, 16].map(wch => ({ wch }));
+  hoja['!cols'] = [24, 26, 24, 22, 24, 14, 16, 30].map(wch => ({ wch }));
+
   const libro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(libro, hoja, 'Nómina');
-  const contrato = String(numeroNegocio).replace(/[^a-z0-9_-]+/gi, '-');
-  XLSX.writeFile(libro, `Nomina-${contrato || 'grupo'}.xls`, { bookType: 'biff8' });
+
+  const contrato = String(numeroNegocio ?? '').replace(/[^a-z0-9_-]+/gi, '-');
+  XLSX.writeFile(libro, `Nomina-${contrato || 'grupo'}.xlsx`, { bookType: 'xlsx' });
 }
 
 async function cargarPasajeros() {
@@ -592,7 +605,7 @@ async function cargarPasajeros() {
       acciones.className = 'cg-nomina-acciones';
       const exportar = document.createElement('button');
       exportar.type = 'button';
-      exportar.textContent = 'Exportar lista XLS';
+      exportar.textContent = 'Exportar lista XLSX';
       const estadoExportacion = document.createElement('div');
       estadoExportacion.setAttribute('role', 'status');
       exportar.onclick = async () => {
