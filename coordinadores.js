@@ -5924,12 +5924,12 @@ function editarFilasManifiesto(doc, panel, pasajeros, tripulacion, transporte, g
       }
     }
 
-    filas.forEach((fila, indice) => agregar(fila, permiteAgregar && indice < filas.length - 1));
+    filas.forEach(fila => agregar(fila, permiteAgregar && fila[4] === 'CONDUCTOR'));
     bloque.append(encabezado, tabla);
     if (permiteAgregar) bloque.append(boton('Agregar conductor', () => {
       agregar([0, '', '', '', 'CONDUCTOR', '', '', 'Chile'], true);
       const nueva = cuerpo.lastElementChild;
-      const coordinador = [...cuerpo.rows].at(-2);
+      const coordinador = [...cuerpo.rows].slice(0, -1).find(fila => fila.cells[7]?.firstElementChild === null);
       if (coordinador) cuerpo.insertBefore(nueva, coordinador);
       nueva.querySelector('input').focus();
     }));
@@ -5969,7 +5969,7 @@ async function abrirManifiestoViaje(g) {
   try {
     const logo = new Image();
     logo.src = new URL('RaitraiLogo.png', document.baseURI).href;
-    const [{ pasajeros: registros }] = await Promise.all([
+    const [{ pasajeros: registros, coordinadores }] = await Promise.all([
       consultarNominaPortal('manifiestoPortalCoordinador', { grupoId: g.id }),
       logo.decode().catch(() => {})
     ]);
@@ -6007,8 +6007,13 @@ async function abrirManifiestoViaje(g) {
         fecha(datos.fechaNacimiento), datos.nacionalidad, 'CONDUCTOR', datos.sexo,
         datos.documento || datos.rut, 'Chile'];
     });
-    tripulacionBase.push([tripulacionBase.length + 1,
-      coord || (state.is ? '' : state.user?.displayName) || '', '', '', 'COORDINADOR', '', '', 'Chile']);
+    const equipo = Array.isArray(coordinadores) && coordinadores.length
+      ? coordinadores : [{ nombre: coord }];
+    for (const persona of equipo) {
+      tripulacionBase.push([tripulacionBase.length + 1, persona.nombre || '',
+        fecha(persona.fechaNacimiento), 'CHILENA', 'COORDINADOR',
+        persona.sexo || '', persona.documento || '', 'CHILE']);
+    }
 
     const claveAjustes = JSON.stringify([auth.currentUser?.uid, g.id]);
     const ajustes = ajustesManifiestoPorViaje.get(claveAjustes);
