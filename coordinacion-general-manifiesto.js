@@ -118,7 +118,7 @@ function dibujarHojaManifiesto({ logo, nombre, datos, tripulacion, pasajeros, pa
   function texto(valor, x, y, ancho, tam, negrita = false, centrado = false) {
     ctx.font = `${negrita ? 'bold ' : ''}${tam}px Arial, sans-serif`;
     ctx.textAlign = centrado ? 'center' : 'left';
-    ctx.fillText(String(valor ?? '').replace(/\s+/g, ' ').trim(), x, y, ancho);
+    ctx.fillText(String(valor ?? '').replace(/\s+/g, ' ').trim().toLocaleUpperCase('es-CL'), x, y, ancho);
   }
 
   if (logo) {
@@ -173,10 +173,31 @@ function dibujarHojaManifiesto({ logo, nombre, datos, tripulacion, pasajeros, pa
 
 const ajustesManifiestoPorViaje = new Map();
 
-function editarFilasManifiesto(doc, panel, pasajeros, tripulacion, guardar, cancelar) {
+function editarFilasManifiesto(doc, panel, pasajeros, tripulacion, transporte, guardar, cancelar) {
   const campos = ['Nombre', 'Fecha nac. (DD/MM/AAAA)', 'Nacionalidad', 'Ocupación',
     'Sexo', 'RUT / documento', 'País de residencia'];
   const form = doc.createElement('form');
+  const datosTransporte = doc.createElement('fieldset');
+  const tituloTransporte = doc.createElement('legend');
+  tituloTransporte.textContent = 'DATOS DEL TRANSPORTE';
+  datosTransporte.append(tituloTransporte);
+  const entradas = [
+    ['empresa', 'EMPRESA DE TRANSPORTE'],
+    ['bus', 'NÚMERO DE BUS'],
+    ['patente', 'PATENTE']
+  ].map(([clave, nombre]) => {
+    const etiqueta = doc.createElement('label');
+    etiqueta.textContent = nombre + ' ';
+    const entrada = doc.createElement('input');
+    entrada.type = 'text';
+    entrada.value = transporte[clave] ?? '';
+    entrada.style.textTransform = 'uppercase';
+    etiqueta.append(entrada);
+    datosTransporte.append(etiqueta);
+    return [clave, entrada];
+  });
+  form.append(datosTransporte);
+
   function boton(texto, accion) {
     const elemento = doc.createElement('button');
     elemento.type = 'button';
@@ -242,7 +263,10 @@ function editarFilasManifiesto(doc, panel, pasajeros, tripulacion, guardar, canc
   form.append(aplicar, boton('Cancelar', cancelar));
   form.onsubmit = evento => {
     evento.preventDefault();
-    guardar(leerPasajeros(), leerTripulacion());
+    const nuevoTransporte = Object.fromEntries(
+      entradas.map(([clave, entrada]) => [clave, entrada.value.trim()])
+    );
+    guardar(leerPasajeros(), leerTripulacion(), nuevoTransporte);
   };
   panel.replaceChildren(form);
 }
@@ -358,12 +382,11 @@ export async function abrirManifiestoGeneral({ cargar, clave, vigente }) {
     acciones.append(estadoPdf);
     docManifiesto.body.replaceChildren(acciones, editor);
 
-    const datos = [
-      `Empresa: ${g.empresaTransporte || ''}`,
-      `Bus: ${g.numeroBus ?? (typeof g.bus === 'string' ? g.bus : '')}`,
-      `Patente: ${g.patenteBus || g.patente || ''}`,
-      `Fecha: ${fecha(g.fechaInicio)}`
-    ];
+    let transporte = ajustes?.transporte ?? {
+      empresa: g.empresaTransporte || '',
+      bus: g.numeroBus ?? (typeof g.bus === 'string' ? g.bus : ''),
+      patente: g.patenteBus || g.patente || ''
+    };
     let hojas = [];
     function renderManifiesto() {
       hojas.forEach(hoja => hoja.remove());
@@ -380,6 +403,12 @@ export async function abrirManifiestoGeneral({ cargar, clave, vigente }) {
         pasajerosUsados += capacidad;
       } while (tripulantesUsados < tripulacion.length || pasajerosUsados < pasajeros.length);
 
+      const datos = [
+        `Empresa: ${transporte.empresa}`,
+        `Bus: ${transporte.bus}`,
+        `Patente: ${transporte.patente}`,
+        `Fecha: ${fecha(g.fechaInicio)}`
+      ];
       hojas = paginas.map(({ equipo, lista }, indice) => {
         const hoja = dibujarHojaManifiesto({
           logo: logo.naturalWidth ? logo : null, nombre: nombreGrupo, datos, tripulacion: equipo,
@@ -406,9 +435,10 @@ export async function abrirManifiestoGeneral({ cargar, clave, vigente }) {
         editor.replaceChildren();
         editar.disabled = descargar.disabled = imprimir.disabled = false;
       };
-      editarFilasManifiesto(docManifiesto, editor, pasajeros, tripulacion, (nuevosPasajeros, nuevoEquipo) => {
+      editarFilasManifiesto(docManifiesto, editor, pasajeros, tripulacion, transporte, (nuevosPasajeros, nuevoEquipo, nuevoTransporte) => {
         pasajeros = nuevosPasajeros;
         tripulacion = nuevoEquipo;
+        transporte = nuevoTransporte;
         const correcciones = new Map();
         pasajeros.forEach((fila, indice) => {
           const id = idsPasajeros[indice];
@@ -419,7 +449,7 @@ export async function abrirManifiestoGeneral({ cargar, clave, vigente }) {
           });
           correcciones.set(id, cambios);
         });
-        ajustesManifiestoPorViaje.set(claveAjustes, { pasajeros: correcciones, tripulacion });
+        ajustesManifiestoPorViaje.set(claveAjustes, { pasajeros: correcciones, tripulacion, transporte });
         cerrarEditor();
         renderManifiesto();
         estadoPdf.textContent = 'Cambios aplicados. Descarga el PDF para conservar esta versión.';
