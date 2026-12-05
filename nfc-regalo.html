@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#25264a">
+<title>NFC Regalo · Rai Trai</title>
+<style>
+:root{color-scheme:light;--marino:#25264a;--azul:#506399;--amarillo:#efbc00;--dorado:#f6c86b;--blanco:#fff;--fondo:#f5f6fb}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at top right,var(--azul),var(--marino) 65%);color:var(--marino);font:1rem/1.5 system-ui,sans-serif}
+main{width:min(100% - 2rem,32rem);margin:auto;padding:clamp(1.6rem,8vw,4rem) 0}
+header{color:var(--blanco);margin-bottom:1.2rem}
+.marca{color:var(--dorado);font-weight:800;margin:0}
+h1{color:var(--amarillo);font-size:clamp(2.7rem,10vw,4.75rem);letter-spacing:-.055em;line-height:1.05;margin:.15em 0}
+h2,p{margin:0}
+section,.aviso{background:var(--blanco);border-radius:1.2rem;padding:clamp(1rem,5vw,1.7rem);border-top:.4rem solid var(--amarillo)}
+section+section,.aviso{margin-top:1rem}
+form,.campo{display:grid;gap:.8rem}
+.campo{gap:.3rem}
+h2{font-size:1.15rem;margin-bottom:.8rem}
+label{font-weight:700}
+input,select,button{font:inherit;min-height:46px;border-radius:.65rem;padding:.6rem .8rem}
+input,select{width:100%;min-width:0;background:var(--fondo);color:var(--marino);border:1px solid var(--azul)}
+button{background:var(--amarillo);color:var(--marino);font-weight:800;border:1px solid transparent;cursor:pointer}
+button:disabled{opacity:.65;cursor:default}
+:focus-visible{outline:3px solid var(--azul);outline-offset:3px}
+#vista-enlace{background:#fff3d6;padding:.75rem;border-radius:.65rem;overflow-wrap:anywhere}
+#estado{white-space:pre-line}
+[data-error=true]{color:#922639}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><p class="marca">Rai Trai</p><h1>NFC Regalo</h1></header>
+<section id="ingreso" aria-labelledby="titulo-ingreso" hidden>
+  <h2 id="titulo-ingreso">Inicia sesión</h2>
+  <form id="login">
+    <div class="campo"><label for="correo">Correo</label><input id="correo" type="email" autocomplete="username" required></div>
+    <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" autocomplete="current-password" required></div>
+    <button id="entrar">Ingresar</button>
+  </form>
+</section>
+<section id="regalo" aria-labelledby="titulo-regalo" hidden>
+  <h2 id="titulo-regalo">Configura la pulsera</h2>
+  <form id="form-regalo">
+    <div class="campo"><label for="rut">RUT de la persona</label><input id="rut" placeholder="12345678-5" maxlength="16" autocomplete="off" required></div>
+    <div class="campo">
+      <label for="red">Red social</label>
+      <select id="red" required>
+        <option value="">Elige una opción</option><option value="instagram">Instagram</option><option value="tiktok">TikTok</option>
+        <option value="whatsapp">WhatsApp</option><option value="youtube">YouTube</option><option value="otro">Otro enlace</option>
+      </select>
+    </div>
+    <div class="campo"><label for="destino" id="etiqueta-destino">Perfil o enlace</label><input id="destino" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="512" required></div>
+    <p id="vista-enlace" hidden><strong>Enlace que se grabará</strong><br><span id="enlace"></span></p>
+    <button id="grabar">Grabar regalo</button>
+    <button type="button" id="reintentar" hidden>Reintentar guardar registro</button>
+  </form>
+</section>
+<p class="aviso" id="estado" role="status" aria-live="polite">Comprobando sesión…</p>
+</main>
+<script type="module" src="./nfc-regalo.js?v=1"></script>
+</body>
+</html>
