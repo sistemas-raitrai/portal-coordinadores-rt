@@ -145,7 +145,7 @@ onIdTokenChanged(auth, async cuenta => {
   actualizarControles();
   if (ocupado || pendiente) return;
   if (usuario) {
-    informar('Usa Chrome en Android con NFC activado. Acerca una pulsera nueva cuando la página lo indique.');
+    informar('Usa Chrome en Android con NFC activado. Al grabar, el enlace reemplazará el contenido actual de la pulsera.');
   } else {
     informar(cuenta ? 'Tu cuenta no tiene un perfil de coordinador habilitado.' : 'Inicia sesión con tu cuenta de Rai Trai.', Boolean(cuenta));
   }
@@ -175,10 +175,10 @@ $('form-regalo').addEventListener('submit', async event => {
   actualizarControles();
   controlador = new AbortController();
   const espera = setTimeout(() => controlador.abort(), 30000);
-  informar('Acerca una pulsera nueva y mantenla quieta.');
+  informar('Acerca la pulsera que quieres regrabar y mantenla quieta.');
   try {
     await new NDEFReader().write({ records: [{ recordType: 'url', data: url }] }, {
-      overwrite: false,
+      overwrite: true,
       signal: controlador.signal
     });
     if (usuario?.uid !== uid || auth.currentUser?.uid !== uid) {
@@ -193,7 +193,7 @@ $('form-regalo').addEventListener('submit', async event => {
       ? 'La pulsera quedó grabada. Reintenta guardar el registro sin volver a acercarla.'
       : error.name === 'AbortError'
         ? 'La escritura se canceló o se agotó la espera. Vuelve a intentarlo.'
-        : 'No se pudo grabar. Comprueba que NFC esté activado y usa una pulsera vacía y compatible.', true);
+        : 'No se pudo grabar. Comprueba que NFC esté activado y que la pulsera sea compatible y permita escritura.', true);
   } finally {
     clearTimeout(espera);
     controlador = undefined;
