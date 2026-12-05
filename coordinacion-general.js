@@ -1268,6 +1268,59 @@ $('grupo').addEventListener('change', () => {
   else if (section === 'nomina' || section === 'fichas') void cargarPasajeros();
 });
 
+const botonLectorCoordinacion = document.createElement('button');
+botonLectorCoordinacion.type = 'button';
+botonLectorCoordinacion.textContent = 'Leer pulseras NFC';
+botonLectorCoordinacion.hidden = true;
+$('sesion-acciones').prepend(botonLectorCoordinacion);
+botonLectorCoordinacion.addEventListener('click', abrirLectorCoordinacion);
+
+async function abrirLectorCoordinacion() {
+  const usuario = account;
+  if (!usuario || vistaCoordinadorId) return;
+  const pagina = new URL('https://comunicaciones-raitrai.vercel.app/');
+  const canal = crypto.randomUUID();
+  pagina.searchParams.set('coordinacion', canal);
+  const lector = window.open(pagina.href, '_blank');
+  if (!lector) {
+    $('estado').textContent = 'Permite las ventanas emergentes para abrir el lector NFC.';
+    return;
+  }
+  let listo = false;
+  let acceso;
+  function enviarAcceso() {
+    if (!listo || !acceso || lector.closed) return;
+    lector.postMessage({ tipo: 'raitrai-lector-acceso', canal, token: acceso }, pagina.origin);
+    limpiar();
+  }
+  function recibir(evento) {
+    if (evento.origin !== pagina.origin || evento.source !== lector ||
+        evento.data?.tipo !== 'raitrai-lector-listo' || evento.data.canal !== canal) return;
+    listo = true;
+    enviarAcceso();
+  }
+  function limpiar() {
+    window.removeEventListener('message', recibir);
+    clearTimeout(temporizador);
+  }
+  const temporizador = setTimeout(limpiar, 20000);
+  window.addEventListener('message', recibir);
+  try {
+    const resultado = await apiPasajeros('iniciarLectorCoordinacion', {});
+    if (usuario !== account || vistaCoordinadorId) {
+      lector.close();
+      limpiar();
+      return;
+    }
+    acceso = resultado.sessionToken;
+    enviarAcceso();
+  } catch (error) {
+    limpiar();
+    lector.close();
+    $('estado').textContent = error.message;
+  }
+}
+
 const botonPerfil = document.createElement('button');
 botonPerfil.type = 'button';
 botonPerfil.textContent = 'Mi perfil';
@@ -1402,6 +1455,7 @@ selectorStaff.addEventListener('change', async () => {
 async function cargarVistaGeneral() {
   const request = nuevaVista();
   $('portal').hidden = true;
+  botonLectorCoordinacion.hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
@@ -1420,6 +1474,8 @@ async function cargarVistaGeneral() {
     const permisos = await api('generalAcceso');
     if (request !== generation) return;
     access = permisos;
+    botonLectorCoordinacion.hidden = Boolean(vistaCoordinadorId) ||
+      !['Coordinador general', 'Asistente de coordinación general'].includes(permisos.perfil);
     const { destinos } = access;
     $('perfil').textContent = vistaCoordinadorId
       ? 'Viendo el portal de ' + access.nombreVista + ' · ' + access.perfil
@@ -1444,6 +1500,7 @@ async function cargarVistaGeneral() {
 onAuthStateChanged(auth, async user => {
   const request = nuevaVista();
   $('portal').hidden = true;
+  botonLectorCoordinacion.hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
