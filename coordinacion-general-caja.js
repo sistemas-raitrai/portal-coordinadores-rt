@@ -347,7 +347,10 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       if (mov.fondo) tarjeta.append(nodo('p',nombreFondo(mov.fondo)));
       if (mov.entregadoPor) tarjeta.append(nodo('p','Entregado por ' + mov.entregadoPor.nombre));
       if (mov.compraLocal) tarjeta.append(nodo('p','Compra local · ' + dinero(mov.compraLocal.monto,mov.compraLocal.moneda)));
-      if (mov.monedaProveedor && mov.monedaProveedor !== mov.moneda) {
+      if (mov.estadoAbonoVinculado === 'ARCHIVADO') {
+        tarjeta.append(nodo('p','Abono archivado · salida de Caja registrada'));
+      }
+      if (mov.monedaProveedor && (mov.tipo === 'pago_ejecutado' || mov.monedaProveedor !== mov.moneda)) {
         tarjeta.append(nodo('p','Pagado al proveedor · ' + dinero(mov.montoProveedor,mov.monedaProveedor)));
       }
       for (const [visible,clase,titulo] of [
