@@ -14277,7 +14277,22 @@ async function renderFinanzas(g, pane){
   const cierre=document.createElement('div'); cierre.className='act';
   cierre.innerHTML=`
     <h4>CIERRE FINANCIERO</h4>
-    <div id="pasosCierreFinancieroCont"></div>
+    <section aria-labelledby="tituloPasosCierreFinanciero">
+      <h5 id="tituloPasosCierreFinanciero">Pasos para cerrar Finanzas</h5>
+      <ol>
+        <li><strong>Registra tus gastos.</strong> Revisa el saldo que muestra el portal.</li>
+        <li data-paso-devolucion="CLP" hidden>
+          <strong>Transfiere CLP <span data-monto-devolucion></span> y sube el comprobante.</strong>
+        </li>
+        <li data-paso-devolucion="USD" hidden>
+          <strong>Sube una foto de los billetes por devolver.</strong>
+          Saldo: USD <span data-monto-devolucion></span>. Informa el monto al subir la foto.
+        </li>
+        <li><strong>Emite tu boleta de honorarios en el SII y súbela al portal.</strong></li>
+        <li><strong>Pulsa «Solicitar revisión».</strong> Esto cierra Finanzas y avisa por correo a Auditoría.
+          Si la revisión cambia algún gasto, la diferencia se ajustará en tu pago.</li>
+      </ol>
+    </section>
   
     <!-- Hints de requisitos dinámicos -->
     <div id="finHints" class="meta muted" style="margin-bottom:.35rem"></div>
@@ -14339,10 +14354,6 @@ async function renderFinanzas(g, pane){
       <button id="btnCloseFin" class="btn ok" disabled>SOLICITAR REVISIÓN</button>
     </div>
   `;
-  const pasosCierre = document.getElementById('pasosCierreFinanciero');
-  if (pasosCierre) {
-    cierre.querySelector('#pasosCierreFinancieroCont').appendChild(pasosCierre.content.cloneNode(true));
-  }
   wrap.appendChild(cierre);
 
   // === Estado previo guardado (summary) ===
@@ -14437,10 +14448,16 @@ async function renderFinanzas(g, pane){
     const sinPendientes = gastosDisponibles;
     const needTransfCLP = sinPendientes && montoDevolucionCLP > 0;
     const needCashUSD = sinPendientes && montoDevolucionUSD > 0;
-    const pasoCLP = cierre.querySelector('[data-paso-devolucion="CLP"]');
-    const pasoUSD = cierre.querySelector('[data-paso-devolucion="USD"]');
-    if (pasoCLP) pasoCLP.hidden = !needTransfCLP;
-    if (pasoUSD) pasoUSD.hidden = !needCashUSD;
+    const devolucionCerrada = sumPrev.closed ? sumPrev.devolucionEsperada : null;
+    const devoluciones = [
+      ['CLP', devolucionCerrada?.CLP ?? (needTransfCLP ? montoDevolucionCLP : 0)],
+      ['USD', devolucionCerrada?.USD ?? (needCashUSD ? montoDevolucionUSD : 0)]
+    ];
+    for (const [moneda, monto] of devoluciones) {
+      const paso = cierre.querySelector(`[data-paso-devolucion="${moneda}"]`);
+      paso.hidden = !(Number(monto) > 0);
+      paso.querySelector('[data-monto-devolucion]').textContent = fmtCL(monto);
+    }
     const brlZero       = Math.abs(saldos.BRL||0) < 0.005;
     const arsZero       = Math.abs(saldos.ARS||0) < 0.005;
   
