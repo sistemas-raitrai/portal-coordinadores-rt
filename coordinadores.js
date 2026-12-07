@@ -13999,6 +13999,7 @@ async function closeFinanzas(g, cid, baseRendicion) {
   const grupoRef = doc(db, 'grupos', g.id);
   const summaryRef = doc(db, 'grupos', g.id, 'finanzas', 'summary');
   const usuario = { uid: state.user.uid, email: (state.user.email || '').toLowerCase() };
+  const avisoId = doc(collection(db, 'avisosAuditoriaRendicion')).id;
   await runTransaction(db, async tx => {
     const resumen = (await tx.get(summaryRef)).data()?.porCoordinador?.[cid] || {};
     if (resumen.closed) return;
@@ -14022,6 +14023,7 @@ async function closeFinanzas(g, cid, baseRendicion) {
       closed: true,
       closedAt: serverTimestamp(),
       closedBy: usuario,
+      avisoAuditoria: { id: avisoId, estado: 'pendiente' },
       lastUpdate: { ts: serverTimestamp(), ...usuario }
     } } }, { merge: true });
     tx.update(grupoRef, {
@@ -14275,7 +14277,7 @@ async function renderFinanzas(g, pane){
   const cierre=document.createElement('div'); cierre.className='act';
   cierre.innerHTML=`
     <h4>CIERRE FINANCIERO</h4>
-    <p>Sube la boleta y los respaldos de devolución que correspondan. Luego solicita la revisión de Rendiciones.</p>
+    <div id="pasosCierreFinancieroCont"></div>
   
     <!-- Hints de requisitos dinámicos -->
     <div id="finHints" class="meta muted" style="margin-bottom:.35rem"></div>
@@ -14337,6 +14339,10 @@ async function renderFinanzas(g, pane){
       <button id="btnCloseFin" class="btn ok" disabled>SOLICITAR REVISIÓN</button>
     </div>
   `;
+  const pasosCierre = document.getElementById('pasosCierreFinanciero');
+  if (pasosCierre) {
+    cierre.querySelector('#pasosCierreFinancieroCont').appendChild(pasosCierre.content.cloneNode(true));
+  }
   wrap.appendChild(cierre);
 
   // === Estado previo guardado (summary) ===
@@ -14543,7 +14549,12 @@ async function renderFinanzas(g, pane){
 
     const h = cierre.querySelector('#finHints');
     if (h){
-      h.innerHTML = '<div class="muted">VIAJE FINALIZADO · RENDICIÓN HECHA · BOLETA ENTREGADA</div>';
+      const estadoAviso = sumPrev.avisoAuditoria?.estado;
+      h.textContent = estadoAviso === 'enviado'
+        ? 'Finanzas cerradas. Se envió el aviso a Auditoría.'
+        : estadoAviso
+          ? 'Finanzas cerradas. El aviso a Auditoría está en proceso.'
+          : 'Finanzas cerradas. Rendición enviada.';
     }
   }
 
