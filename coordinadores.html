@@ -953,7 +953,7 @@
   
   <script
     type="module"
-    src="./coordinadores.js?v=cierre-auditoria-20261207"
+    src="./coordinadores.js?v=cierre-pasos-moneda-20261207"
   ></script>
 
   <script>
@@ -973,8 +973,9 @@
     <section aria-labelledby="tituloPasosCierreFinanciero">
       <h5 id="tituloPasosCierreFinanciero">Pasos para cerrar Finanzas</h5>
       <ol>
-        <li><strong>Registra tus gastos.</strong> Se aprueban automáticamente al guardarlos. Revisa el saldo que muestra el portal.</li>
-        <li><strong>Respalda la devolución, si corresponde.</strong> Si sobran pesos chilenos, transfiere el saldo indicado y sube el comprobante. Si sobran dólares, sube una foto de los billetes e informa el monto.</li>
+        <li><strong>Registra tus gastos.</strong> Revisa el saldo que muestra el portal.</li>
+        <li data-paso-devolucion="CLP" hidden><strong>Devuelve el saldo en pesos chilenos.</strong> Transfiere el monto indicado y sube el comprobante.</li>
+        <li data-paso-devolucion="USD" hidden><strong>Respalda la devolución en dólares.</strong> Sube una foto de los billetes e informa el monto.</li>
         <li><strong>Sube tu boleta de honorarios.</strong></li>
         <li><strong>Pulsa «Solicitar revisión».</strong> Esto cierra Finanzas y avisa por correo a Auditoría. Si la revisión cambia algún gasto, la diferencia se ajustará en tu pago como descuento o reembolso.</li>
       </ol>
