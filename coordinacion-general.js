@@ -98,9 +98,11 @@ return resultado;
 }
 
 function esc(valor) {
-const nodo = document.createElement('span');
-nodo.textContent = String(valor ?? '');
-return nodo.innerHTML.replaceAll('"', '"').replaceAll("'", ''');
+  const nodo = document.createElement('span');
+  nodo.textContent = String(valor ?? '');
+  return nodo.innerHTML
+    .replaceAll(String.fromCharCode(34), '&quot;')
+    .replaceAll(String.fromCharCode(39), '&#39;');
 }
 
 function buildPassengerHtml(
