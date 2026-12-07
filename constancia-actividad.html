@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Constancia de actividad · Rai Trai</title>
+<style>
+:root{color-scheme:light;--marino:#25264a;--azul:#506399;--amarillo:#efbc00;--fondo:#f5f6fb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--marino);font:1rem/1.5 system-ui,sans-serif}
+header{background:var(--marino);color:white;padding:1.6rem max(1rem,calc((100% - 36rem)/2));border-bottom:.4rem solid var(--amarillo)}
+header p,h1,p{margin:.2rem 0}
+h1{font-size:clamp(1.7rem,6vw,2.5rem);line-height:1.15}
+main{width:min(36rem,100% - 2rem);margin:1.25rem auto 3rem}
+form,fieldset,.panel{display:grid;gap:.9rem}
+form,.panel{padding:1rem;background:white;border:1px solid #d9dce8;border-radius:1rem;margin-bottom:1rem}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+label{display:grid;gap:.25rem;font-weight:650}
+.check{display:flex;align-items:center;gap:.5rem}
+button,input,select{font:inherit}
+button,select,input:not([type=checkbox],[type=file]){min-height:46px;border-radius:.6rem;border:1px solid var(--azul);padding:.45rem .65rem;width:100%;color:var(--marino)}
+button{background:var(--amarillo);font-weight:750;border-color:transparent;cursor:pointer}
+.secundario{background:#eef0f8;border-color:var(--azul)}
+button:disabled{opacity:.65}
+:focus-visible{outline:3px solid var(--azul);outline-offset:2px}
+[hidden]{display:none!important}
+[data-error=true]{color:#992034}
+.acciones,.fotos{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}
+.fotos figure{margin:0;border:1px solid #d9dce8;border-radius:.65rem;overflow:hidden}
+.fotos img{display:block;width:100%;height:8rem;object-fit:contain;background:#eef0f8}
+.fotos button{border-radius:0}
+#resumen{white-space:pre-line;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header><p>Rai Trai · Operaciones</p><h1>Enviar constancia de actividad</h1></header>
+<main>
+  <p id="estado" class="panel" role="status" aria-live="polite">Comprobando sesión…</p>
+  <form id="login" hidden>
+    <label>Correo Rai Trai <input id="correo" type="email" autocomplete="username" required></label>
+    <label>Contraseña <input id="clave" type="password" autocomplete="current-password" required></label>
+    <button>Ingresar</button>
+  </form>
+  <form id="constancia" hidden>
+    <fieldset id="campos">
+      <label>Grupo <select id="grupo" required></select></label>
+      <label>Alcance <select id="alcance"><option value="grupal">Grupal</option><option value="individual">Individual</option></select></label>
+      <label id="campo-estudiante" hidden>Estudiante <select id="estudiante" disabled></select></label>
+      <label class="check"><input id="salud" type="checkbox"> Por motivos de salud</label>
+      <label>Actividad <select id="actividad" required></select></label>
+      <fieldset id="manual" hidden>
+        <label>Nombre de la actividad <input id="actividad-manual" maxlength="160" disabled></label>
+        <label>Fecha de la actividad <input id="fecha" type="date" disabled></label>
+      </fieldset>
+      <div class="acciones">
+        <button type="button" id="abrir-camara" class="secundario">Sacar foto</button>
+        <button type="button" id="abrir-galeria" class="secundario">Elegir imágenes</button>
+      </div>
+      <input id="camara" type="file" accept="image/*" capture="environment" hidden>
+      <input id="galeria" type="file" accept="image/*" multiple hidden>
+      <div class="fotos" id="fotos"></div>
+      <button id="revisar">Revisar destinatarios</button>
+    </fieldset>
+    <section id="revision" hidden aria-labelledby="titulo-revision">
+      <h2 id="titulo-revision">Confirma el envío</h2>
+      <p id="resumen"></p>
+      <div class="acciones">
+        <button type="button" id="editar" class="secundario">Volver a editar</button>
+        <button type="button" id="enviar">Enviar constancia</button>
+      </div>
+    </section>
+  </form>
+</main>
+<script type="module" src="./constancia-actividad.js?v=1"></script>
+</body>
+</html>
