@@ -362,8 +362,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       }));
       if (mov.archivado) tarjeta.append(nodo('p','Archivado · ' + (mov.motivoCorreccion || '')));
       if (!soloPersonal && caja.general && mov.actor?.id === caja.id && !mov.archivado &&
-          ['abono','gasto','entrega','cambio'].includes(mov.tipo) && !mov.pagoId &&
-          !mov.abonoId && !mov.unidadesDevueltas && !mov.entregaId) {
+          ['abono','gasto','entrega','cambio','devolucion'].includes(mov.tipo) && !mov.pagoId &&
+          !mov.abonoId) {
         for (const archivar of [false,true]) tarjeta.append(boton(archivar ? 'Archivar' : 'Editar',()=>{
           const motivo = input();
           motivo.required = true;
@@ -401,4 +401,3 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
   } catch (error) {
     if (vigente()) panel.textContent = error.message;
   }
-}
