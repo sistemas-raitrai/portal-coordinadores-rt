@@ -32,7 +32,7 @@ const MONEDAS = ['CLP','ARS','BRL','USD'];
 const FONDOS = [['proveedores','Pago a proveedores'],['coordinacion','Gastos de coordinación'],['entretencion','Entretención']];
 const nombreFondo = clave => FONDOS.find(([id]) => id === String(clave).split(':')[0])?.[1] || 'Saldo anterior';
 const etiquetaMovimiento = {
-  abono:'Abono recibido', gasto:'Gasto', entrega:'Entrega de fondos', pago_delegado:'Pago delegado',
+  cambio:'Cambio de moneda', abono:'Abono recibido', gasto:'Gasto', entrega:'Entrega de fondos', pago_delegado:'Pago delegado',
   pago_iniciado:'Pago iniciado', pago_ejecutado:'Pago ejecutado', devolucion:'Devolución'
 };
 
@@ -63,7 +63,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const caja = await api('generalCaja',{destino});
     if (!vigente()) return;
     const mostrarSaldos = saldos => Object.entries(saldos || {})
-      .map(([moneda,monto]) => `${moneda} ${dinero(monto,moneda)}`).join(' · ') || 'Sin saldo registrado.';
+      .map(([moneda,monto]) => `${moneda} ${dinero(monto,moneda)}`).join('\n') || 'Sin saldo registrado.';
     const saldoAnterior = Object.values(caja.saldoAnterior || {}).some(monto => monto > 0);
     const saldos = nodo('div');
     saldos.className = 'cg-caja-saldos';
@@ -84,7 +84,21 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const estado = nodo('p');
     estado.setAttribute('role','status');
     const lista = nodo('div');
-    panel.replaceChildren(saldos,acciones,formulario,estado,lista);
+    const estilo = nodo('style');
+    estilo.textContent = `
+      .cg-caja-saldos article {background:#f5f6fb;color:#25264a;border-top:4px solid #506399}
+      .cg-caja-secundarias button:hover {background:#f5f6fb}
+      .cg-caja-recibir {background:#25264a;border-color:#25264a;color:white}
+      .cg-caja-secundarias button {color:#25264a;border-color:#506399}
+      .cg-caja-pendientes article {background:#fff9e5;border-left:4px solid #efbc00}
+      .cg-caja-pendientes h3 {margin-top:1rem}
+      .cg-caja-saldos p {white-space:pre-line}
+    `;
+    const pendientes = nodo('div');
+    pendientes.className = 'cg-caja-pendientes';
+    pendientes.hidden = true;
+    pendientes.append(nodo('h3','Pendientes'));
+    panel.replaceChildren(estilo,saldos,acciones,formulario,estado,pendientes,lista);
 
     async function pedirCatalogo() {
       catalogo ||= await api('generalCajaCatalogo',{destino});
@@ -159,12 +173,31 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         if (!vigente()) return;
         const comprobante = input('file');
         comprobante.accept = 'application/pdf,image/jpeg,image/png';
-        comprobante.required = ['abono','gasto'].includes(tipo);
+        comprobante.required = ['abono','gasto','cambio'].includes(tipo);
         const campos = [campo('Concepto',concepto)];
         if (tipo !== 'devolucion') campos.push(campo('Fondo',fondo));
         const campoMoneda = campo(tipo === 'pago' ? 'Moneda que sale de Caja' : 'Moneda',moneda);
         const campoMonto = campo(tipo === 'gasto' ? 'Monto descontado de Caja' : 'Monto',monto);
         campos.push(campoMoneda,campoMonto);
+        const monedaRecibida = select(MONEDAS.map(m => [m,m]));
+        monedaRecibida.value = 'ARS';
+        const montoRecibido = input('number');
+        if (tipo === 'cambio') {
+          montoRecibido.required = true;
+          const tasa = nodo('p');
+          const actualizarTasa = () => {
+            montoRecibido.min = montoRecibido.step = monedaRecibida.value === 'CLP' ? '1' : '0.01';
+            monedaRecibida.setCustomValidity(moneda.value === monedaRecibida.value ? 'Elige dos monedas distintas.' : '');
+            const valor = Number(montoRecibido.value) / Number(monto.value);
+            tasa.textContent = valor > 0 && Number.isFinite(valor)
+              ? 'Tipo de cambio · 1 ' + moneda.value + ' = ' + valor.toLocaleString('es-CL',{maximumFractionDigits:8}) + ' ' + monedaRecibida.value : '';
+          };
+          for (const elemento of [moneda,monto,monedaRecibida,montoRecibido]) elemento.addEventListener('input',actualizarTasa);
+          actualizarTasa();
+          campoMoneda.firstChild.textContent = 'Moneda entregada';
+          campoMonto.firstChild.textContent = 'Monto entregado';
+          campos.push(campo('Moneda recibida',monedaRecibida),campo('Monto recibido',montoRecibido),tasa);
+        }
         const origen = registrarOrigen
           ? buscadorPersonas(datos.personas.filter(p => p.id !== caja.id), 'Rai Trai', 'Entregado por') : null;
         if (origen) campos.push(...origen.filtros);
@@ -178,9 +211,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           campo('Comprobante bancario del cargo en CLP',archivoBancario));
         const etiquetaArchivo = campo(tipo === 'gasto' ? 'Comprobante de la compra' : 'Comprobante de recepción',comprobante);
         function configurarImportes() {
-          const gastoCLP = tipo === 'gasto' && ['coordinacion','entretencion'].includes(fondo.value);
-          moneda.disabled = gastoCLP;
-          if (gastoCLP) moneda.value = 'CLP';
+          const gastoCLP = tipo === 'gasto' && moneda.value === 'CLP' && ['coordinacion','entretencion'].includes(fondo.value);
           monto.min = monto.step = moneda.value === 'CLP' ? '1' : '0.01';
           montoLocal.min = montoLocal.step = monedaLocal.value === 'CLP' ? '1' : '0.01';
           detalleGasto.hidden = !gastoCLP;
@@ -225,6 +256,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           const [proveedorTipo, proveedorId] = proveedor.value.split(/:(.*)/s);
           await api('generalCajaGuardar',{
             id,tipo,destino,moneda:moneda.value,monto:monto.value,concepto:concepto.value,
+            monedaRecibida:monedaRecibida.value,montoRecibido:montoRecibido.value,
             fondo:tipo === 'devolucion' ? '' : fondo.value,
             entregadoPorId:origen?.persona.value || '', monedaLocal:monedaLocal.value, montoLocal:montoLocal.value,
             archivoBancario:archivoBancario.required ? await archivoBase64(archivoBancario.files[0]) : null,
@@ -247,7 +279,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     if (!soloPersonal && caja.general) secundarias.append(
       boton('Registrar gasto',()=>abrir('gasto')),
       boton('Pagar proveedor',()=>abrir('pago')),
-      boton('Entregar a coordinador',()=>abrir('entrega'))
+      boton('Entregar a coordinador',()=>abrir('entrega')),
+      boton('Cambiar moneda',()=>abrir('cambio'))
     );
     if (!soloPersonal && caja.asistente && !caja.general) {
       secundarias.append(boton('Preparar gasto',()=>abrir('gasto')));
@@ -287,7 +320,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
             formaPago:forma.value,archivo:await archivoBase64(comprobante.files[0])});
         });
       }));
-      lista.append(tarjeta);
+      pendientes.hidden = false;
+      pendientes.append(tarjeta);
     }
 
     if (!soloPersonal) for (const borrador of caja.borradores) {
@@ -300,7 +334,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
             if (vigente()) await mostrarCaja({api,destino,panel,vigente,soloPersonal});
           } catch(error) { estado.textContent = error.message; }
         })));
-      lista.append(tarjeta);
+      pendientes.hidden = false;
+      pendientes.append(tarjeta);
     }
 
     lista.append(nodo('h3','Movimientos'));
@@ -308,6 +343,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       const tarjeta = nodo('article');
       tarjeta.append(nodo('strong',etiquetaMovimiento[mov.tipo] || mov.tipo),
         nodo('p',`${mov.fecha} · ${dinero(mov.monto,mov.moneda)} · ${mov.concepto}`));
+      if (mov.tipo === 'cambio') tarjeta.append(nodo('p','Recibido · ' + dinero(mov.montoRecibido,mov.monedaRecibida)));
       if (mov.fondo) tarjeta.append(nodo('p',nombreFondo(mov.fondo)));
       if (mov.entregadoPor) tarjeta.append(nodo('p','Entregado por ' + mov.entregadoPor.nombre));
       if (mov.compraLocal) tarjeta.append(nodo('p','Compra local · ' + dinero(mov.compraLocal.monto,mov.compraLocal.moneda)));
@@ -323,14 +359,15 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       }));
       if (mov.archivado) tarjeta.append(nodo('p','Archivado · ' + (mov.motivoCorreccion || '')));
       if (!soloPersonal && caja.general && mov.actor?.id === caja.id && !mov.archivado &&
-          ['abono','gasto','entrega'].includes(mov.tipo) && !mov.pagoId &&
+          ['abono','gasto','entrega','cambio'].includes(mov.tipo) && !mov.pagoId &&
           !mov.abonoId && !mov.unidadesDevueltas && !mov.entregaId) {
         for (const archivar of [false,true]) tarjeta.append(boton(archivar ? 'Archivar' : 'Editar',()=>{
           const motivo = input();
           motivo.required = true;
           motivo.maxLength = 200;
-          const clave = input('password');
-          clave.required = true;
+          const recibido = input('number',String(mov.montoRecibido ?? ''));
+          recibido.min = recibido.step = mov.monedaRecibida === 'CLP' ? '1' : '0.01';
+          recibido.required = mov.tipo === 'cambio';
           const concepto = input('text',mov.concepto);
           concepto.required = true;
           const monto = input('number',String(mov.monto));
@@ -339,10 +376,11 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           guardarFormulario([
             nodo('p',`${archivar ? 'Archivar' : 'Editar'} · ${mov.concepto} · ${dinero(mov.monto,mov.moneda)}`),
             ...(!archivar ? [campo('Concepto',concepto),campo('Monto en ' + mov.moneda,monto)] : []),
-            campo('Motivo',motivo),campo('Clave de corrección',clave)
+            ...(!archivar && mov.tipo === 'cambio' ? [campo('Monto recibido en ' + mov.monedaRecibida,recibido)] : []),
+            campo('Motivo',motivo)
           ],archivar ? 'Confirmar archivo' : 'Guardar corrección',async id => {
             await api('generalCajaCorregir',{id,movimientoId:mov.id,version:mov.versionCorreccion || 0,
-              archivar,motivo:motivo.value,clave:clave.value,concepto:concepto.value,monto:monto.value});
+              archivar,motivo:motivo.value,montoRecibido:recibido.value,concepto:concepto.value,monto:monto.value});
           });
           formulario.scrollIntoView({block:'nearest',behavior:'smooth'});
         }));
