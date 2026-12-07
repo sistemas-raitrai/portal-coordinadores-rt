@@ -14437,6 +14437,10 @@ async function renderFinanzas(g, pane){
     const sinPendientes = gastosDisponibles;
     const needTransfCLP = sinPendientes && montoDevolucionCLP > 0;
     const needCashUSD = sinPendientes && montoDevolucionUSD > 0;
+    const pasoCLP = cierre.querySelector('[data-paso-devolucion="CLP"]');
+    const pasoUSD = cierre.querySelector('[data-paso-devolucion="USD"]');
+    if (pasoCLP) pasoCLP.hidden = !needTransfCLP;
+    if (pasoUSD) pasoUSD.hidden = !needCashUSD;
     const brlZero       = Math.abs(saldos.BRL||0) < 0.005;
     const arsZero       = Math.abs(saldos.ARS||0) < 0.005;
   
