@@ -13285,6 +13285,7 @@ async function renderGastos(g, pane, paneRef){
         grupoNombre:nombreOperativoGrupo(g), destino:g.destino||null, programa:g.programa||null,
         fechaInicio:g.fechaInicio||null, fechaFin:g.fechaFin||null,
         byUid: state.user.uid, byEmail:(state.user.email||'').toLowerCase(),
+        estado: 'APROBADO',
         createdAt: serverTimestamp()
       });
       form.querySelector('#spAsunto').value=''; form.querySelector('#spValor').value=''; form.querySelector('#spImg').value='';
@@ -13373,10 +13374,10 @@ async function sumCLPByMoneda(montos, tasasOpt){
 // PIN para los respaldos financieros
 const FIN_SNAPSHOT_PIN = '2025';
 
-async function loadAbonos(gid, abonosRendicion = []){
+async function loadAbonos(gid, abonosRendicion = [], desdeServidor = false){
   const confirmados = new Map(abonosRendicion.map(item => [String(item.id), item]));
-  // ojo: aquí debe usarse gid (parámetro), no g.id
-  const qs = await getDocs(collection(db,'grupos', gid, 'finanzas_abonos'));
+  const leer = desdeServidor ? getDocsFromServer : getDocs;
+  const qs = await leer(collection(db,'grupos', gid, 'finanzas_abonos'));
   const list = [];
   const cid = coordinadorCierreActual();
   qs.forEach(d => {
@@ -13551,11 +13552,11 @@ async function sumGastosPorMonedaDelGrupo(g, qNorm){
       if (!hay) return;
     }
     // *** SOLO APROBADOS ***
-    const estado = String(x.estado||'PENDIENTE').toUpperCase();
+    const estado = estadoGastoParaFinanzas(x);
     if (estado !== 'APROBADO') return;
 
     const m = String(x.moneda||'CLP').toUpperCase();
-    const v = Number(x.valor||0);
+    const v = Number(x.montoAprobado ?? x.valor ?? 0);
     if (out[m] != null) out[m] += v;
   });
   return out;
@@ -13990,21 +13991,45 @@ async function logHistorial(grupoId, accion, detalle){
 }
 // =============== /HELPERS RESTABLECER ===============
 
-// (Se mantiene igual: marca cierre hecho)
-async function closeFinanzas(g, devolucionEsperada){
-  await updateFinanzasSummary(g.id, {
-    devolucionEsperada,
-    closed:true,
-    closedAt: serverTimestamp(),
-    closedBy:{ uid:state.user.uid, email:(state.user.email||'').toLowerCase() }
+// Guarda el saldo y los gastos enviados como referencia para los ajustes de auditoría.
+async function closeFinanzas(g, cid, baseRendicion) {
+  if (!cid || cid !== coordinadorCierreActual()) {
+    throw new Error('La selección de coordinador cambió. Vuelve a abrir Finanzas.');
+  }
+  const grupoRef = doc(db, 'grupos', g.id);
+  const summaryRef = doc(db, 'grupos', g.id, 'finanzas', 'summary');
+  const usuario = { uid: state.user.uid, email: (state.user.email || '').toLowerCase() };
+  await runTransaction(db, async tx => {
+    const resumen = (await tx.get(summaryRef)).data()?.porCoordinador?.[cid] || {};
+    if (resumen.closed) return;
+    const { CLP, USD } = baseRendicion.devolucionEsperada;
+    if (!resumen.boleta?.uploaded && !resumen.revisionDocs?.boleta?.respaldo) {
+      throw new Error('Sube la boleta antes de solicitar revisión.');
+    }
+    if (CLP > 0 && (!resumen.transfer?.comprobanteUrl || Number(resumen.transfer.monto) !== CLP)) {
+      throw new Error('Sube el comprobante por el total actualizado en pesos chilenos.');
+    }
+    if (USD > 0 && !resumen.cashUsd?.comprobanteUrl) {
+      throw new Error('Sube una foto de los billetes antes de solicitar revisión.');
+    }
+    tx.set(summaryRef, { porCoordinador: { [cid]: {
+      devolucionEsperada: baseRendicion.devolucionEsperada,
+      baseRendicion: {
+        ...baseRendicion,
+        montoRespaldadoCLP: Number(resumen.transfer?.monto ?? 0),
+        montoDeclaradoUSD: Number(resumen.cashUsd?.monto ?? 0)
+      },
+      closed: true,
+      closedAt: serverTimestamp(),
+      closedBy: usuario,
+      lastUpdate: { ts: serverTimestamp(), ...usuario }
+    } } }, { merge: true });
+    tx.update(grupoRef, {
+      'viaje.fin.rendicionOk': true,
+      'viaje.fin.boletaOk': true
+    });
   });
-  await updateDoc(doc(db,'grupos',g.id), {
-    'viaje.fin.rendicionOk': true,
-    'viaje.fin.boletaOk': true
-  });
-  showFlash('FINANZAS CERRADAS', 'ok');
 }
-
 
 // ====== HELPERS FINANZAS (GASTOS APROBADOS) ======
 // Devuelve SOLO gastos con estado APROBADO del grupo.
@@ -14029,7 +14054,8 @@ async function loadGastosParaFinanzas(grupoId, desdeServidor = false) {
 }
 
 function estadoGastoParaFinanzas(gasto) {
-  return String(gasto?.estado || 'PENDIENTE').trim().toUpperCase();
+  const estado = String(gasto?.estado ?? '').trim().toUpperCase();
+  return ['', 'GUARDADO', 'PENDIENTE'].includes(estado) ? 'APROBADO' : estado;
 }
 
 function totalesPorMoneda(items){
@@ -14045,6 +14071,15 @@ function totalesPorMoneda(items){
   return t;
 }
 
+
+function totalesAbonosRecibidos(abonos) {
+  const abonosRecibidos = abonos.filter(abono => {
+    const estado = String(abono.estado || '').trim().toUpperCase();
+    return !['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(estado) &&
+      (abono.autoCalc !== true || abono.locked === true || estado === 'FINALIZADO');
+  });
+  return totalesPorMoneda(abonosRecibidos);
+}
 
 async function renderFinanzas(g, pane){
   const cid = coordinadorCierreActual();
@@ -14077,9 +14112,7 @@ async function renderFinanzas(g, pane){
     gasto => estadoGastoParaFinanzas(gasto) === 'APROBADO'
   );
 
-  const hayPendientes = (gastosRegistrados || []).some(gasto =>
-    ['PENDIENTE', 'GUARDADO'].includes(estadoGastoParaFinanzas(gasto))
-  );
+  const gastosDisponibles = !vistaTodos && Array.isArray(gastosRegistrados);
 
   D_FIN('renderFinanzas: abonos/gastos cargados', {
     grupoId: g?.id,
@@ -14088,12 +14121,7 @@ async function renderFinanzas(g, pane){
   });
 
   // 2) Totales por moneda (sin conversión)
-  const abonosRecibidos = abonos.filter(abono => {
-    const estado = String(abono.estado || '').trim().toUpperCase();
-    return !['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(estado) &&
-      (abono.autoCalc !== true || abono.locked === true || estado === 'FINALIZADO');
-  });
-  const totAb = totalesPorMoneda(abonosRecibidos);
+  const totAb = totalesAbonosRecibidos(abonos);
   const totGa = totalesPorMoneda(gastosAprob.map(x=>({...x,valor:x.montoAprobado ?? x.valor})));  // {CLP,USD,BRL,ARS}
 
   const totGaRegistrados = totalesPorMoneda((gastosRegistrados || []).filter(gasto => estadoGastoParaFinanzas(gasto) !== 'RECHAZADO'));
@@ -14247,6 +14275,7 @@ async function renderFinanzas(g, pane){
   const cierre=document.createElement('div'); cierre.className='act';
   cierre.innerHTML=`
     <h4>CIERRE FINANCIERO</h4>
+    <p>Sube la boleta y los respaldos de devolución que correspondan. Luego solicita la revisión de Rendiciones.</p>
   
     <!-- Hints de requisitos dinámicos -->
     <div id="finHints" class="meta muted" style="margin-bottom:.35rem"></div>
@@ -14305,69 +14334,13 @@ async function renderFinanzas(g, pane){
     ` : ''}
 
     <div class="rowflex" style="margin-top:.6rem">
-      <button id="btnCloseFin" class="btn ok" disabled>CERRAR FINANZAS</button>
+      <button id="btnCloseFin" class="btn ok" disabled>SOLICITAR REVISIÓN</button>
     </div>
   `;
   wrap.appendChild(cierre);
 
   // === Estado previo guardado (summary) ===
   const sumPrev = await ensureFinanzasSummary(g.id) || {};
-  if (!vistaTodos && !sumPrev.closed) {
-    const revision = document.createElement('div');
-    revision.className = 'act';
-    revision.innerHTML = `
-      <h4>REVISIÓN DE GASTOS</h4>
-      <p>Cuando hayas registrado todos tus gastos, avisa a Operaciones. El equipo revisará cuáles se aceptan y el portal calculará si hay pesos chilenos por devolver. El cierre pasa después a auditoría de Rendiciones.</p>
-      <button type="button" class="btn">Solicitar revisión de gastos</button>
-      <p class="muted" role="status"></p>`;
-    wrap.insertBefore(revision, cierre);
-    const boton = revision.querySelector('button');
-    const mensaje = revision.querySelector('[role="status"]');
-    const pendientes = (gastosRegistrados || []).filter(gasto =>
-      ['PENDIENTE', 'GUARDADO'].includes(estadoGastoParaFinanzas(gasto))
-    );
-    const yaSolicitada = pendientes.length > 0 &&
-      sumPrev.revisionGastos?.estado === 'enviada' &&
-      pendientes.every(gasto => sumPrev.revisionGastos.gastosIds?.includes(gasto.id));
-    boton.disabled = true;
-    if (!Array.isArray(gastosRegistrados)) {
-      mensaje.textContent = 'No se pudieron consultar los gastos. Vuelve a abrir Finanzas.';
-    } else if (!pendientes.length) {
-      mensaje.textContent = 'Este cierre no tiene gastos pendientes de revisión.';
-    } else if (yaSolicitada) {
-      mensaje.textContent = 'Revisión solicitada. Se envió el aviso a Operaciones.';
-    } else if (state.is) {
-      mensaje.textContent = 'El coordinador puede enviar la solicitud desde su cuenta.';
-    } else {
-      boton.disabled = false;
-    }
-    boton.onclick = async () => {
-      boton.disabled = true;
-      mensaje.textContent = 'Enviando solicitud…';
-      try {
-        const usuario = auth.currentUser;
-        if (!usuario) throw new Error('Vuelve a iniciar sesión.');
-        const respuesta = await fetch(
-          'https://southamerica-west1-sist-op-rt.cloudfunctions.net/solicitarRevisionGastos',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${await usuario.getIdToken()}`
-            },
-            body: JSON.stringify({ grupoId: g.id, coordinadorId: cid })
-          }
-        );
-        const resultado = await respuesta.json();
-        if (!respuesta.ok) throw new Error(resultado.error || 'No se pudo enviar la solicitud.');
-        mensaje.textContent = 'Revisión solicitada. Se envió el aviso a Operaciones.';
-      } catch (error) {
-        mensaje.textContent = error.message || 'No se pudo enviar la solicitud.';
-        boton.disabled = false;
-      }
-    };
-  }
-
   function comprobanteClpValido(resumen) {
     const transferencia = resumen?.transfer;
     return !!transferencia?.comprobanteUrl && Number(transferencia.monto) === montoDevolucionCLP;
@@ -14455,7 +14428,7 @@ async function renderFinanzas(g, pane){
   
   // === Requisitos dinámicos ===
   function checkReady(){
-    const sinPendientes = Array.isArray(gastosRegistrados) && !hayPendientes;
+    const sinPendientes = gastosDisponibles;
     const needTransfCLP = sinPendientes && montoDevolucionCLP > 0;
     const needCashUSD = sinPendientes && montoDevolucionUSD > 0;
     const brlZero       = Math.abs(saldos.BRL||0) < 0.005;
@@ -14481,14 +14454,15 @@ async function renderFinanzas(g, pane){
     const brlOk = brlZero, arsOk = arsZero;                // BRL y ARS deben ser 0 exacto
     const boletaOk = sumPrevOkBoleta;                      // boleta subida
     const listo = sinPendientes && brlOk && arsOk && boletaOk &&
-      (!needTransfCLP || comprobanteClpValido(sumPrev));
+      (!needTransfCLP || comprobanteClpValido(sumPrev)) &&
+      (!needCashUSD || !!sumPrev.cashUsd?.comprobanteUrl);
   
     const btn = cierre.querySelector('#btnCloseFin');
     if (btn) {
       const cerrado = sumPrev?.closed === true;
 
       btn.disabled = cerrado || !listo;
-      btn.textContent = cerrado ? 'CIERRE ENVIADO A AUDITORÍA' : 'ENVIAR CIERRE A AUDITORÍA';
+      btn.textContent = cerrado ? 'REVISIÓN SOLICITADA' : 'SOLICITAR REVISIÓN';
     }
   
     // Mensajes guía
@@ -14520,8 +14494,8 @@ async function renderFinanzas(g, pane){
     }
     if (!boletaOk) hints.push('• FALTA SUBIR BOLETA DEL SII.');
     if (honorariosContrato.abonosSinAsignar) hints.push('• HAY ABONOS POR IDENTIFICAR. EL SALDO ES PARCIAL.');
-    if (!sinPendientes) {
-      hints.push('• FALTAN GASTOS POR REVISAR. EL MONTO A DEVOLVER SE MOSTRARÁ CUANDO TERMINE LA REVISIÓN.');
+    if (!gastosDisponibles && !vistaTodos) {
+      hints.push('• NO SE PUDIERON CARGAR LOS GASTOS. VUELVE A ABRIR FINANZAS.');
     }
     if (!brlOk) hints.push('• BRL DEBE QUEDAR EN 0.');
     if (!arsOk) hints.push('• ARS DEBE QUEDAR EN 0.');
@@ -14531,12 +14505,16 @@ async function renderFinanzas(g, pane){
         ['USD', montoDevolucionUSD, sumPrev.cashUsd]
       ]) {
         if (monto > 0) hints.push(`• SALDO A DEVOLVER: ${moneda} ${fmtCL(monto)}.`);
+        if (moneda === 'CLP' && registro?.comprobanteUrl && monto > Number(registro.monto || 0)) {
+          const diferencia = monto - Number(registro.monto || 0);
+          hints.push(`• FALTA RESPALDAR CLP ${fmtCL(diferencia)}. SI YA TRANSFERISTE PARTE DEL SALDO, REÚNE TODOS LOS COMPROBANTES EN UN PDF.`);
+        }
         if (moneda === 'CLP' ? comprobanteClpValido(sumPrev) : registro?.comprobanteUrl) {
           hints.push(`• ${moneda}: RESPALDO CARGADO · PENDIENTE DE VERIFICACIÓN POR AUDITORÍA.`);
         } else if (monto > 0) {
           hints.push(moneda === 'CLP'
             ? '• TRANSFIERE EL MONTO INDICADO Y SUBE EL COMPROBANTE POR ESE MONTO PARA ENVIAR EL CIERRE.'
-            : '• SI DEVOLVISTE DÓLARES, SUBE UNA FOTO Y REGISTRA EL MONTO. PUEDES ENVIAR EL CIERRE CON SALDO USD PENDIENTE PARA REVISIÓN.');
+            : '• SUBE UNA FOTO DE LOS BILLETES Y REGISTRA EL MONTO ANTES DE SOLICITAR REVISIÓN.');
         }
       }
     }
@@ -14702,11 +14680,11 @@ async function renderFinanzas(g, pane){
     if (!file){ alert('Selecciona el comprobante.'); return; }
     if (file.size > 15*1024*1024){ alert('Archivo supera 15MB.'); return; }
     const monto = montoDevolucionCLP;
-    if (hayPendientes || !Number.isSafeInteger(monto) || monto <= 0) {
+    if (!gastosDisponibles || !Number.isSafeInteger(monto) || monto <= 0) {
       alert('El saldo a devolver debe estar calculado y ser mayor que cero.');
       return;
     }
-    if (!confirm(`¿El comprobante corresponde a la devolución de CLP ${fmtCL(monto)}?`)) return;
+    if (!confirm(`¿El respaldo acredita el total devuelto de CLP ${fmtCL(monto)}? Si hiciste varias transferencias, reúne los comprobantes en un PDF.`)) return;
     const safe = file.name.replace(/[^a-z0-9.\-_]/gi,'_');
     const path = `finanzas/${g.id}/comprobantes/${Date.now()}_${safe}`;
     const r = sRef(storage, path);
@@ -14764,51 +14742,57 @@ async function renderFinanzas(g, pane){
   
   // === Cerrar finanzas (bloquea edición para coordinador) ===
   const closeBtn = cierre.querySelector('#btnCloseFin');
-  if (closeBtn) closeBtn.onclick = async ()=>{
-    if (sumPrev?.closed === true) return;
+  let enviandoRevision = false;
+  if (closeBtn) closeBtn.onclick = async () => {
+    if (enviandoRevision || sumPrev.closed || closeBtn.disabled) return;
+    enviandoRevision = true;
+    closeBtn.disabled = true;
     try {
-      const actuales = await loadGastosParaFinanzas(g.id, true);
-
-      if (actuales.some(gasto =>
-        ['PENDIENTE', 'GUARDADO'].includes(estadoGastoParaFinanzas(gasto))
-      )) {
-        alert('Faltan gastos por revisar. El cierre financiero sigue abierto.');
-        await renderFinanzas(g, pane);
-        return;
-      }
-
-      const aprobadosActuales = totalesPorMoneda(
-        actuales.filter(gasto => estadoGastoParaFinanzas(gasto) === 'APROBADO')
-          .map(x=>({...x,valor:x.montoAprobado ?? x.valor}))
+      const [actuales, contratoActual] = await Promise.all([
+        loadGastosParaFinanzas(g.id, true),
+        llamarApiPerfil('myHonorariosContratoGet', {
+          coordinadorId: cid, grupoId: g.id, incluirAbonos: true
+        })
+      ]);
+      const abonosActuales = totalesAbonosRecibidos(
+        await loadAbonos(g.id, contratoActual.abonosRendicion || [], true)
       );
+      const aprobados = actuales.filter(gasto => estadoGastoParaFinanzas(gasto) === 'APROBADO');
+      const gastos = aprobados.map(gasto => ({
+        id: gasto.id,
+        moneda: String(gasto.moneda || '').toUpperCase(),
+        valor: Number(gasto.montoAprobado ?? gasto.valor ?? 0)
+      }));
+      const totales = totalesPorMoneda(gastos);
 
-      if (Object.keys(totGa).some(moneda => totGa[moneda] !== aprobadosActuales[moneda])) {
-        alert('Los gastos aprobados cambiaron. Revisa el monto de devolución actualizado antes de cerrar.');
+      if (Object.keys(totGa).some(moneda =>
+        totGa[moneda] !== totales[moneda] || totAb[moneda] !== abonosActuales[moneda]
+      )) {
+        alert('Los gastos o abonos cambiaron. Revisa el saldo actualizado antes de solicitar revisión.');
         await renderFinanzas(g, pane);
         return;
       }
+      if (!isZero(saldos.BRL) || !isZero(saldos.ARS)) {
+        throw new Error('BRL y ARS deben quedar en 0 para solicitar revisión.');
+      }
+      await closeFinanzas(g, cid, {
+        devolucionEsperada: { CLP: montoDevolucionCLP, USD: montoDevolucionUSD },
+        gastos,
+        totalesGastos: totales,
+        abonos: totAb
+      });
+      sumPrev.closed = true;
+      showFlash('REVISIÓN SOLICITADA', 'ok');
+      await renderFinanzas(g, pane);
     } catch (error) {
-      console.error('[FINANZAS] No se pudo verificar el cierre', error);
-      alert('No se pudieron verificar los gastos. Intenta cerrar nuevamente.');
-      return;
+      console.error('[FINANZAS] Error al solicitar revisión', error);
+      alert(sumPrev.closed
+        ? 'La revisión quedó solicitada. Vuelve a abrir Finanzas para actualizar la vista.'
+        : error.message || 'No se pudo solicitar revisión. Intenta nuevamente.');
+    } finally {
+      enviandoRevision = false;
+      checkReady();
     }
-    // Revalidación con mensajes concretos
-    const needTransf = montoDevolucionCLP > 0;
-    const needCash   = montoDevolucionUSD > 0;
-    const brlOk      = isZero(saldos.BRL);
-    const arsOk      = isZero(saldos.ARS);
-    const boletaOk   = !!(sumPrev?.boleta?.uploaded || sumPrev?.revisionDocs?.boleta?.respaldo);
-  
-    if (!boletaOk){ alert('Debes subir boleta para cerrar.'); return; }
-    if (!brlOk || !arsOk){ alert('BRL y ARS deben quedar en 0 para cerrar.'); return; }
-    if (needTransf && !comprobanteClpValido(sumPrev)) {
-      alert('Sube el comprobante por el saldo actualizado en pesos chilenos antes de cerrar.');
-      return;
-    }
-    if (needCash && !sumPrev?.cashUsd?.comprobanteUrl && !confirm('¿Enviar el cierre con saldo USD pendiente para revisión de Administración?')) return;
-
-    await closeFinanzas(g, { CLP: montoDevolucionCLP, USD: montoDevolucionUSD });
-    await renderFinanzas(g, pane); // refresca modal
   };
 
   // === BLOQUEO TOTAL DE EDICIÓN EN EL MODAL (ABONOS + GASTOS) SI YA ESTÁ CERRADO (SOLO COORDINADOR) ===
@@ -15140,7 +15124,7 @@ async function loadGastosList(g, box, coordId, paneRef){
       list.push({
         ...x,
         id: d.id,
-        estado: String(x.estado || 'GUARDADO').toUpperCase()
+        estado: estadoGastoParaFinanzas(x)
       });
     }
   });
@@ -15220,7 +15204,6 @@ async function loadGastosList(g, box, coordId, paneRef){
     if (state.is){
       const sel = document.createElement('select');
       sel.innerHTML = `
-        <option value="PENDIENTE">PENDIENTE</option>
         <option value="APROBADO">APROBADO</option>
         <option value="RECHAZADO">RECHAZADO</option>
       `;
