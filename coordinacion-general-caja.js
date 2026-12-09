@@ -233,16 +233,33 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         }
         const proveedor = select([['','Selecciona un proveedor'],['otro','Otro proveedor'],
           ...(datos?.proveedores || []).map(x=>[("" + String((x.tipo)) + ":" + String((x.id)) + ""), ("" + String((x.nombre)) + " · " + String((x.servicio)) + "")])]);
+        const catalogoOtros = datos?.otrosProveedores || [];
+        const categorias = [...new Set(['otros','transporte',...catalogoOtros.map(x=>x.categoria)])].sort();
+        const categoriaOtro = select(categorias.map(x=>[x,x.replaceAll('-',' ')]));
+        const previoOtro = select([['','Escribir proveedor nuevo']]);
         const otro = input();
-        const labelOtro = campo('Nombre del proveedor',otro);
-        labelOtro.hidden = true;
+        otro.maxLength = 150;
+        const labelCategoria = campo('Categoría',categoriaOtro);
+        const labelPrevio = campo('Proveedor registrado',previoOtro);
+        const labelOtro = campo('Nombre del proveedor nuevo',otro);
+        function actualizarOtros() {
+          const mostrar = proveedor.value === 'otro';
+          labelCategoria.hidden = labelPrevio.hidden = !mostrar;
+          labelOtro.hidden = !mostrar || !!previoOtro.value;
+          otro.required = !labelOtro.hidden;
+        }
+        function cargarOtros() {
+          previoOtro.replaceChildren(new Option('Escribir proveedor nuevo',''),
+            ...catalogoOtros.filter(x=>x.categoria === categoriaOtro.value).map(x=>new Option(x.nombre,x.id)));
+          actualizarOtros();
+        }
         if (tipo === 'pago') {
           proveedor.required = true;
-          proveedor.addEventListener('change',()=> {
-            labelOtro.hidden = proveedor.value !== 'otro';
-            otro.required = !labelOtro.hidden;
-          });
-          campos.push(campo('Proveedor / servicio',proveedor), labelOtro);
+          proveedor.addEventListener('change',actualizarOtros);
+          categoriaOtro.addEventListener('change',cargarOtros);
+          previoOtro.addEventListener('change',actualizarOtros);
+          cargarOtros();
+          campos.push(campo('Proveedor / servicio',proveedor),labelCategoria,labelPrevio,labelOtro);
         }
         guardarFormulario(campos,'Guardar',async id => {
           const [proveedorTipo, proveedorId] = proveedor.value.split(/:(.*)/s);
@@ -253,7 +270,9 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
             entregadoPorId:origen?.persona.value || '', monedaLocal:monedaLocal.value, montoLocal:montoLocal.value,
             archivoBancario:archivoBancario.required ? await archivoBase64(archivoBancario.files[0]) : null,
             fecha:tipo === 'abono' ? fecha.value : '', personaId:persona?.value || '',grupoId:grupo.value,entregaId:entrega?.id || '',
-            proveedorTipo,proveedorId,proveedorNombre:otro.value,
+            proveedorTipo,proveedorId:proveedorTipo === 'otro' ? previoOtro.value : proveedorId,
+            proveedorCategoria:proveedorTipo === 'otro' ? categoriaOtro.value : '',
+            proveedorNombre:otro.value,
             archivo:comprobante.required ? await archivoBase64(comprobante.files[0]) : null
           });
         });
