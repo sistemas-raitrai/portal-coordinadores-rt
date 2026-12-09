@@ -66,6 +66,7 @@ export function mostrarHoteles({ api, destino, panel, vigente }) {
           const bloque = elemento('details');
           bloque.append(
             elemento('summary', fila.nombre),
+            elemento('p', 'Hotel: ' + hotel.nombre),
             elemento('p', `Entrada ${fila.checkIn} · Salida ${fila.checkOut}`),
             elemento('p', `${fila.estudiantes} estudiantes · ${fila.adultos} adultos · ${fila.pasajeros} pasajeros`),
             elemento('p', 'Coordinadores: ' + (fila.coordinadores.map(x => x.nombre).join(', ') || 'Sin registro'))
