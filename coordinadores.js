@@ -1,3 +1,5 @@
+import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
+const RESULTADOS_PORTAL_COORDINADORES = false;
 import { mostrarCaja } from './coordinacion-general-caja.js';
 /* COORDINADORES.JS — PORTAL COORDINADORES RT */
 
@@ -3122,7 +3124,7 @@ function etiquetaTipoPasajero(
 }
 
 async function postSeguimientoEncuesta(
-  grupoDocId
+  grupoDocId, modo = "seguimiento_coordinador"
 ) {
   const user =
     auth.currentUser;
@@ -3153,8 +3155,7 @@ async function postSeguimientoEncuesta(
 
         body:
           JSON.stringify({
-            modo:
-              "seguimiento_coordinador",
+            modo,
         
             grupoDocId
           }),
@@ -3520,6 +3521,17 @@ async function renderEncuestaCoordinador(
   } = {}
 ) {
   if (!g || !pane) {
+    return;
+  }
+
+  if (RESULTADOS_PORTAL_COORDINADORES) {
+    pane.textContent = 'Cargando resultados…';
+    try {
+      const datos = await postSeguimientoEncuesta(g.id,'resultados_portal_coordinadores');
+      mostrarResultadosEncuesta(pane,datos);
+    } catch (error) {
+      pane.textContent = error.message;
+    }
     return;
   }
 
