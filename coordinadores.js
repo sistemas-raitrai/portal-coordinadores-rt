@@ -13248,9 +13248,11 @@ async function renderGastos(g, pane, paneRef){
     </div>
     <div class="rowflex" style="margin:.4rem 0">
       <select id="spMoneda">
-        <option value="CLP">CLP</option><option value="USD">USD</option><option value="BRL">BRL</option><option value="ARS">ARS</option>
+        <option value="CLP">CLP</option><option value="USD">USD</option><option value="BRL">BRL</option><option value="ARS">ARS</option><option value="OTRA">Otra moneda</option>
       </select>
-      <input id="spValor" type="number" min="0" inputmode="numeric" placeholder="VALOR"/>
+      <input id="spValor" type="number" min="0" step="any" inputmode="decimal" placeholder="Monto original"/>
+      <input id="spOtraMoneda" maxlength="3" placeholder="Código de moneda" hidden/>
+      <input id="spEquivalenteClp" type="number" min="1" step="1" placeholder="Equivalente en CLP" hidden/>
             <!-- QUITAMOS capture PARA PERMITIR GALERÍA / ARCHIVOS EN CELULAR -->
             <input id="spImg" type="file" accept="image/*"/>
             <button id="spSave" class="btn ok">GUARDAR GASTO</button>
@@ -13270,12 +13272,30 @@ async function renderGastos(g, pane, paneRef){
 
   const coordId = getActiveCoordIdForGastos();
 
+  const selectorMoneda = form.querySelector('#spMoneda');
+  const otraMoneda = form.querySelector('#spOtraMoneda');
+  const equivalenteClp = form.querySelector('#spEquivalenteClp');
+  selectorMoneda.onchange = () => {
+    otraMoneda.hidden = selectorMoneda.value !== 'OTRA';
+    equivalenteClp.hidden = ['CLP', 'USD'].includes(selectorMoneda.value);
+    equivalenteClp.value = '';
+  };
   form.querySelector('#spSave').onclick=async ()=>{
     const btn=form.querySelector('#spSave');
     try{
       const asunto=(form.querySelector('#spAsunto').value||'').trim();
-      const moneda=form.querySelector('#spMoneda').value;
-      const valor =Number(form.querySelector('#spValor').value||0);
+      const monedaOriginal = selectorMoneda.value === 'OTRA'
+        ? otraMoneda.value.trim().toUpperCase() : selectorMoneda.value;
+      const convertir = !['CLP','USD'].includes(selectorMoneda.value);
+      const montoOriginal = form.querySelector('#spValor').valueAsNumber;
+      const moneda = convertir ? 'CLP' : monedaOriginal;
+      const valor = convertir ? equivalenteClp.valueAsNumber : montoOriginal;
+      if (!Number.isFinite(montoOriginal) || montoOriginal <= 0 ||
+          moneda === 'CLP' && (!Number.isSafeInteger(valor) || valor <= 0) ||
+          convertir && (!/^[A-Z]{3}$/.test(monedaOriginal) || ['CLP','USD'].includes(monedaOriginal))) {
+        alert('Completa el monto original y, si corresponde, su moneda y el equivalente en pesos chilenos.');
+        return;
+      }
       const file  =form.querySelector('#spImg').files[0]||null;
       if(!asunto || !valor){ alert('ASUNTO Y VALOR OBLIGATORIOS.'); return; }
 
@@ -13293,6 +13313,7 @@ async function renderGastos(g, pane, paneRef){
 
       await addDoc(collection(db,'coordinadores',coordId,'gastos'),{
         asunto, moneda, valor, imgUrl, imgPath,
+        ...(convertir ? { monedaOriginal, montoOriginal } : {}),
         grupoId:g.id, numeroNegocio:g.numeroNegocio, identificador:g.identificador||null,
         grupoNombre:nombreOperativoGrupo(g), destino:g.destino||null, programa:g.programa||null,
         fechaInicio:g.fechaInicio||null, fechaFin:g.fechaFin||null,
@@ -13301,6 +13322,7 @@ async function renderGastos(g, pane, paneRef){
         createdAt: serverTimestamp()
       });
       form.querySelector('#spAsunto').value=''; form.querySelector('#spValor').value=''; form.querySelector('#spImg').value='';
+      equivalenteClp.value = ''; otraMoneda.value = '';
       await loadGastosList(g, listBox, coordId, paneRef);
       if (paneRef) await renderFinanzas(g, paneRef);
     }catch(e){ console.error(e); alert('NO FUE POSIBLE GUARDAR EL GASTO.'); }finally{ btn.disabled=false; }
@@ -14095,6 +14117,11 @@ function totalesAbonosRecibidos(abonos) {
   return totalesPorMoneda(abonosRecibidos);
 }
 
+function requiereConversionGasto(gasto) {
+  return estadoGastoParaFinanzas(gasto) !== 'RECHAZADO' &&
+    !['CLP','USD'].includes(String(gasto.moneda || '').trim().toUpperCase());
+}
+
 async function renderFinanzas(g, pane){
   const cid = coordinadorCierreActual();
   const vistaTodos = state.is && !cid;
@@ -14110,6 +14137,12 @@ async function renderFinanzas(g, pane){
   }).catch(() => ({estado:'error'}));
 
   const honorariosContrato = await honorariosPendientes;
+  const brutoBoleta = Number(honorariosContrato.totalBruto);
+  const brutoDisponible = Number.isSafeInteger(brutoBoleta) && brutoBoleta > 0;
+  const detalleBruto = honorariosContrato.dias && honorariosContrato.tarifaDiaria
+    ? ' · ' + fmtCL(honorariosContrato.dias) + ' días × CLP ' + fmtCL(honorariosContrato.tarifaDiaria) : '';
+  const detalleRegreso = honorariosContrato.extraMedianoche
+    ? ' · Incluye CLP ' + fmtCL(honorariosContrato.extraMedianoche) + ' por regreso' : '';
 
   // 1) Carga abonos y gastos APROBADOS (base)
   const abonos = await loadAbonos(g.id, honorariosContrato.abonosRendicion || []);
@@ -14127,6 +14160,7 @@ async function renderFinanzas(g, pane){
   );
 
   const gastosDisponibles = !vistaTodos && Array.isArray(gastosRegistrados);
+  const faltaConversion = (gastosRegistrados || []).some(requiereConversionGasto);
 
   D_FIN('renderFinanzas: abonos/gastos cargados', {
     grupoId: g?.id,
@@ -14136,6 +14170,10 @@ async function renderFinanzas(g, pane){
 
   // 2) Totales por moneda (sin conversión)
   const totAb = totalesAbonosRecibidos(abonos);
+  const abonosSinGastos = gastosDisponibles && gastosRegistrados.length === 0
+    ? ['CLP','USD'].filter(moneda => totAb[moneda] > 0)
+        .map(moneda => moneda + ' ' + fmtCL(totAb[moneda])).join(' · ')
+    : '';
   const totGa = totalesPorMoneda(gastosAprob.map(x=>({...x,valor:x.montoAprobado ?? x.valor})));  // {CLP,USD,BRL,ARS}
 
   const totGaRegistrados = totalesPorMoneda((gastosRegistrados || []).filter(gasto => estadoGastoParaFinanzas(gasto) !== 'RECHAZADO'));
@@ -14165,15 +14203,15 @@ async function renderFinanzas(g, pane){
     <div class="grid-mini">
       <div class="lab">ABONOS</div>
       <div>
-        CLP ${fmtCL(totAb.CLP||0)} · USD ${fmtCL(totAb.USD||0)} · BRL ${fmtCL(totAb.BRL||0)} · ARS ${fmtCL(totAb.ARS||0)}
+        CLP ${fmtCL(totAb.CLP||0)} · USD ${fmtCL(totAb.USD||0)}
       </div>
       <div class="lab">GASTOS REGISTRADOS</div>
       <div>
-        CLP ${fmtCL(totGaRegistrados.CLP)} · USD ${fmtCL(totGaRegistrados.USD)} · BRL ${fmtCL(totGaRegistrados.BRL)} · ARS ${fmtCL(totGaRegistrados.ARS)}
+        CLP ${fmtCL(totGaRegistrados.CLP)} · USD ${fmtCL(totGaRegistrados.USD)}
       </div>
       <div class="lab">SALDO OPERATIVO</div>
       <div>
-        CLP ${fmtCL(saldosOperativos.CLP)} · USD ${fmtCL(saldosOperativos.USD)} · BRL ${fmtCL(saldosOperativos.BRL)} · ARS ${fmtCL(saldosOperativos.ARS)}
+        CLP ${fmtCL(saldosOperativos.CLP)} · USD ${fmtCL(saldosOperativos.USD)}
       </div>
     </div>
   `;
@@ -14292,7 +14330,9 @@ async function renderFinanzas(g, pane){
     <section aria-labelledby="tituloPasosCierreFinanciero">
       <h5 id="tituloPasosCierreFinanciero">Pasos para cerrar Finanzas</h5>
       <ol>
-        <li><strong>Registra tus gastos.</strong> Revisa el saldo que muestra el portal.</li>
+        ${abonosSinGastos
+          ? '<li><strong>Abono recibido: ' + escapeHTMLServicio(abonosSinGastos) + '.</strong> Este viaje no tiene gastos registrados.</li>'
+          : '<li><strong>Registra tus gastos.</strong> Revisa el saldo que muestra el portal.</li>'}
         <li data-paso-devolucion="CLP" hidden>
           <strong>Transfiere CLP <span data-monto-devolucion></span> y sube el comprobante.</strong>
         </li>
@@ -14341,6 +14381,9 @@ async function renderFinanzas(g, pane){
   
     <!-- Boleta SIEMPRE obligatoria -->
     <div class="rowflex" style="margin:.5rem 0; flex-wrap:wrap; gap:.5rem; align-items:center">
+      <p class="meta"><strong>${brutoDisponible
+        ? 'Bruto para ingresar en el SII: CLP ' + fmtCL(brutoBoleta) + detalleBruto + detalleRegreso
+        : 'Monto bruto pendiente de confirmación. Consulta a Operaciones.'}</strong></p>
       <a href="https://www.sii.cl" target="_blank" class="btn sec rtBotonSii">IR A SII.CL</a>
       <input id="upBoleta" type="file" accept="image/*,application/pdf"/>
       <button id="btnUpBoleta" class="btn sec">SUBIR BOLETA</button>
@@ -14457,7 +14500,7 @@ async function renderFinanzas(g, pane){
   
   // === Requisitos dinámicos ===
   function checkReady(){
-    const sinPendientes = gastosDisponibles;
+    const sinPendientes = gastosDisponibles && !faltaConversion;
     const needTransfCLP = sinPendientes && montoDevolucionCLP > 0;
     const needCashUSD = sinPendientes && montoDevolucionUSD > 0;
     const devolucionCerrada = sumPrev.closed ? sumPrev.devolucionEsperada : null;
@@ -14506,37 +14549,23 @@ async function renderFinanzas(g, pane){
   
     // Mensajes guía
     const hints = [];
-    // Línea informativa de boleta
-    if (honorariosContrato.estado === 'vigente') {
-      const {totalBruto, dias, origen} = honorariosContrato;
-      const detalle = origen === 'sustituto_externo'
-        ? `${dias} días remunerados × $73.000 · contrato sustituto`
-        : 'según contrato firmado';
-      hints.push(`• MONTO BRUTO DE BOLETA: CLP ${fmtCL(totalBruto)} (${detalle}).`);
-    } else if (honorariosContrato.estado === 'no_aplica') {
-      const dias = daysBetweenInclusive(g.fechaInicio || g.fechaInicioViaje,g.fechaFin || g.fechaFinViaje);
-      hints.push(dias > 0
-        ? `• BRUTO SUGERIDO PARA LA BOLETA: CLP ${fmtCL(dias*73000)} (${dias} días × $73.000). Operaciones puede ajustar el monto en Rendiciones.`
-        : '• BRUTO SUGERIDO PENDIENTE: faltan las fechas del viaje.');
-    } else {
-      hints.push('• MONTO BRUTO DE BOLETA: sin monto contractual confirmado. Consulta a Operaciones.');
+    if (honorariosContrato.regresoPorVerificar) {
+      hints.push('• Operaciones debe verificar el horario del vuelo de regreso.');
     }
     const anioEmision = Number(todayISO().slice(0, 4));
     const tasaRetencion = ({2025:14.5, 2026:15.25, 2027:16})[anioEmision] ?? (anioEmision >= 2028 ? 17 : null);
-    const diasViaje = honorariosContrato.estado === 'no_aplica'
-      ? daysBetweenInclusive(g.fechaInicio || g.fechaInicioViaje, g.fechaFin || g.fechaFinViaje) : 0;
-    const bruto = honorariosContrato.estado === 'vigente' ? Number(honorariosContrato.totalBruto) : diasViaje * 73000;
-    if (Number.isSafeInteger(bruto) && bruto > 0 && tasaRetencion != null) {
-      const retencion = Math.round(bruto * tasaRetencion / 100);
+    if (Number.isSafeInteger(brutoBoleta) && brutoBoleta > 0 && tasaRetencion != null) {
+      const retencion = Math.round(brutoBoleta * tasaRetencion / 100);
       hints.push(`• RETENCIÓN ESTIMADA (${String(tasaRetencion).replace('.', ',')}%): CLP ${fmtCL(retencion)}.`);
-      hints.push(`• LÍQUIDO ESTIMADO DE HONORARIOS: CLP ${fmtCL(bruto - retencion)}.`);
+      hints.push(`• LÍQUIDO ESTIMADO DE HONORARIOS: CLP ${fmtCL(brutoBoleta - retencion)}.`);
     }
     if (!boletaOk) hints.push('• FALTA SUBIR BOLETA DEL SII.');
     if (honorariosContrato.abonosSinAsignar) hints.push('• HAY ABONOS POR IDENTIFICAR. EL SALDO ES PARCIAL.');
     if (!gastosDisponibles && !vistaTodos) {
       hints.push('• NO SE PUDIERON CARGAR LOS GASTOS. VUELVE A ABRIR FINANZAS.');
     }
-    if (!brlOk) hints.push('• BRL DEBE QUEDAR EN 0.');
+    if (faltaConversion) hints.push('• Pide a Operaciones regularizar en CLP los gastos antiguos antes de cerrar.');
+    if (!brlOk) hints.push('• Hay movimientos históricos pendientes de regularizar en BRL.');
     if (!arsOk) hints.push('• ARS DEBE QUEDAR EN 0.');
     if (sinPendientes) {
       for (const [moneda, monto, registro] of [
@@ -14801,6 +14830,7 @@ async function renderFinanzas(g, pane){
       const abonosActuales = totalesAbonosRecibidos(
         await loadAbonos(g.id, contratoActual.abonosRendicion || [], true)
       );
+      if (actuales.some(requiereConversionGasto)) throw new Error('Falta el equivalente en CLP de uno o más gastos.');
       const aprobados = actuales.filter(gasto => estadoGastoParaFinanzas(gasto) === 'APROBADO');
       const gastos = aprobados.map(gasto => ({
         id: gasto.id,
@@ -15011,10 +15041,9 @@ function abrirEditorGasto(g, coordId, gasto, paneRef) {
         <select name="moneda" required>
           <option value="CLP">CLP</option>
           <option value="USD">USD</option>
-          <option value="BRL">BRL</option>
-          <option value="ARS">ARS</option>
         </select>
       </label></p>
+      <p data-conversion hidden>Ingresa el equivalente en CLP del gasto original.</p>
       <p><label>Valor<br><input name="valor" type="number" step="any" required></label></p>
       <p role="alert" hidden></p>
       <button type="button" class="btn" data-cancelar>Cancelar</button>
@@ -15026,8 +15055,12 @@ function abrirEditorGasto(g, coordId, gasto, paneRef) {
   const cancelar = form.querySelector('[data-cancelar]');
   const guardar = form.querySelector('[type="submit"]');
   form.elements.asunto.value = gasto.asunto ?? '';
-  form.elements.moneda.value = String(gasto.moneda ?? '').toUpperCase();
-  form.elements.valor.value = gasto.valor ?? '';
+  const monedaOriginal = String(gasto.moneda ?? '').toUpperCase();
+  const convertir = !['CLP','USD'].includes(monedaOriginal);
+  form.elements.moneda.value = convertir ? 'CLP' : monedaOriginal;
+  form.elements.moneda.disabled = convertir;
+  form.elements.valor.value = convertir ? '' : gasto.valor ?? '';
+  form.querySelector('[data-conversion]').hidden = !convertir;
 
   cancelar.onclick = () => dialogo.close();
   dialogo.addEventListener('cancel', event => {
@@ -15075,6 +15108,13 @@ function abrirEditorGasto(g, coordId, gasto, paneRef) {
 
         const campos = Object.keys(cambios);
         if (!campos.length) return false;
+        if (convertir) {
+          if (!Number.isSafeInteger(datos.valor) || datos.valor <= 0) throw new Error('Ingresa un equivalente positivo en CLP.');
+          if (actual.moneda !== gasto.moneda || actual.valor !== gasto.valor) throw new Error('El gasto cambió. Vuelve a abrirlo.');
+          cambios.monedaOriginal = monedaOriginal;
+          cambios.montoOriginal = Number(actual.valor);
+          if (actual.montoAprobado != null) cambios.montoAprobado = datos.valor;
+        }
 
         tx.update(ref, {
           ...cambios,
