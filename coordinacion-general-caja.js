@@ -63,7 +63,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const caja = await api('generalCaja',{destino});
     if (!vigente()) return;
     const mostrarSaldos = saldos => Object.entries(saldos || {})
-      .map(([moneda,monto]) => ("" + String((moneda)) + " " + String((dinero(monto,moneda))) + "")).join('\n') || 'Sin saldo registrado.';
+      .map(([moneda,monto]) => `${moneda} ${dinero(monto,moneda)}`).join('\n') || 'Sin saldo registrado.';
     const saldoAnterior = Object.values(caja.saldoAnterior || {}).some(monto => monto > 0);
     const saldos = nodo('div');
     saldos.className = 'cg-caja-saldos';
@@ -85,7 +85,15 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     estado.setAttribute('role','status');
     const lista = nodo('div');
     const estilo = nodo('style');
-    estilo.textContent = ("\n      .cg-caja-saldos article {background:#f5f6fb;color:#25264a;border-top:4px solid #506399}\n      .cg-caja-secundarias button:hover {background:#f5f6fb}\n      .cg-caja-recibir {background:#25264a;border-color:#25264a;color:white}\n      .cg-caja-secundarias button {color:#25264a;border-color:#506399}\n      .cg-caja-pendientes article {background:#fff9e5;border-left:4px solid #efbc00}\n      .cg-caja-pendientes h3 {margin-top:1rem}\n      .cg-caja-saldos p {white-space:pre-line}\n    ");
+    estilo.textContent = `
+      .cg-caja-saldos article {background:#f5f6fb;color:#25264a;border-top:4px solid #506399}
+      .cg-caja-secundarias button:hover {background:#f5f6fb}
+      .cg-caja-recibir {background:#25264a;border-color:#25264a;color:white}
+      .cg-caja-secundarias button {color:#25264a;border-color:#506399}
+      .cg-caja-pendientes article {background:#fff9e5;border-left:4px solid #efbc00}
+      .cg-caja-pendientes h3 {margin-top:1rem}
+      .cg-caja-saldos p {white-space:pre-line}
+    `;
     const pendientes = nodo('div');
     pendientes.className = 'cg-caja-pendientes';
     pendientes.hidden = true;
@@ -232,34 +240,17 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           campos.push(...selector.filtros);
         }
         const proveedor = select([['','Selecciona un proveedor'],['otro','Otro proveedor'],
-          ...(datos?.proveedores || []).map(x=>[("" + String((x.tipo)) + ":" + String((x.id)) + ""), ("" + String((x.nombre)) + " · " + String((x.servicio)) + "")])]);
-        const catalogoOtros = datos?.otrosProveedores || [];
-        const categorias = [...new Set(['otros','transporte',...catalogoOtros.map(x=>x.categoria)])].sort();
-        const categoriaOtro = select(categorias.map(x=>[x,x.replaceAll('-',' ')]));
-        const previoOtro = select([['','Escribir proveedor nuevo']]);
+          ...(datos?.proveedores || []).map(x=>[`${x.tipo}:${x.id}`, `${x.nombre} · ${x.servicio}`])]);
         const otro = input();
-        otro.maxLength = 150;
-        const labelCategoria = campo('Categoría',categoriaOtro);
-        const labelPrevio = campo('Proveedor registrado',previoOtro);
-        const labelOtro = campo('Nombre del proveedor nuevo',otro);
-        function actualizarOtros() {
-          const mostrar = proveedor.value === 'otro';
-          labelCategoria.hidden = labelPrevio.hidden = !mostrar;
-          labelOtro.hidden = !mostrar || !!previoOtro.value;
-          otro.required = !labelOtro.hidden;
-        }
-        function cargarOtros() {
-          previoOtro.replaceChildren(new Option('Escribir proveedor nuevo',''),
-            ...catalogoOtros.filter(x=>x.categoria === categoriaOtro.value).map(x=>new Option(x.nombre,x.id)));
-          actualizarOtros();
-        }
+        const labelOtro = campo('Nombre del proveedor',otro);
+        labelOtro.hidden = true;
         if (tipo === 'pago') {
           proveedor.required = true;
-          proveedor.addEventListener('change',actualizarOtros);
-          categoriaOtro.addEventListener('change',cargarOtros);
-          previoOtro.addEventListener('change',actualizarOtros);
-          cargarOtros();
-          campos.push(campo('Proveedor / servicio',proveedor),labelCategoria,labelPrevio,labelOtro);
+          proveedor.addEventListener('change',()=> {
+            labelOtro.hidden = proveedor.value !== 'otro';
+            otro.required = !labelOtro.hidden;
+          });
+          campos.push(campo('Proveedor / servicio',proveedor), labelOtro);
         }
         guardarFormulario(campos,'Guardar',async id => {
           const [proveedorTipo, proveedorId] = proveedor.value.split(/:(.*)/s);
@@ -270,9 +261,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
             entregadoPorId:origen?.persona.value || '', monedaLocal:monedaLocal.value, montoLocal:montoLocal.value,
             archivoBancario:archivoBancario.required ? await archivoBase64(archivoBancario.files[0]) : null,
             fecha:tipo === 'abono' ? fecha.value : '', personaId:persona?.value || '',grupoId:grupo.value,entregaId:entrega?.id || '',
-            proveedorTipo,proveedorId:proveedorTipo === 'otro' ? previoOtro.value : proveedorId,
-            proveedorCategoria:proveedorTipo === 'otro' ? categoriaOtro.value : '',
-            proveedorNombre:otro.value,
+            proveedorTipo,proveedorId,proveedorNombre:otro.value,
             archivo:comprobante.required ? await archivoBase64(comprobante.files[0]) : null
           });
         });
@@ -353,15 +342,12 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     for (const mov of caja.movimientos) {
       const tarjeta = nodo('article');
       tarjeta.append(nodo('strong',etiquetaMovimiento[mov.tipo] || mov.tipo),
-        nodo('p',("" + String((mov.fecha)) + " · " + String((dinero(mov.monto,mov.moneda))) + " · " + String((mov.concepto)) + "")));
+        nodo('p',`${mov.fecha} · ${dinero(mov.monto,mov.moneda)} · ${mov.concepto}`));
       if (mov.tipo === 'cambio') tarjeta.append(nodo('p','Recibido · ' + dinero(mov.montoRecibido,mov.monedaRecibida)));
       if (mov.fondo) tarjeta.append(nodo('p',nombreFondo(mov.fondo)));
       if (mov.entregadoPor) tarjeta.append(nodo('p','Entregado por ' + mov.entregadoPor.nombre));
       if (mov.compraLocal) tarjeta.append(nodo('p','Compra local · ' + dinero(mov.compraLocal.monto,mov.compraLocal.moneda)));
-      if (mov.estadoAbonoVinculado === 'ARCHIVADO') {
-        tarjeta.append(nodo('p','Abono archivado · salida de Caja registrada'));
-      }
-      if (mov.monedaProveedor && (mov.tipo === 'pago_ejecutado' || mov.monedaProveedor !== mov.moneda)) {
+      if (mov.monedaProveedor && mov.monedaProveedor !== mov.moneda) {
         tarjeta.append(nodo('p','Pagado al proveedor · ' + dinero(mov.montoProveedor,mov.monedaProveedor)));
       }
       for (const [visible,clase,titulo] of [
@@ -373,8 +359,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       }));
       if (mov.archivado) tarjeta.append(nodo('p','Archivado · ' + (mov.motivoCorreccion || '')));
       if (!soloPersonal && caja.general && mov.actor?.id === caja.id && !mov.archivado &&
-          ['abono','gasto','entrega','cambio','devolucion'].includes(mov.tipo) && !mov.pagoId &&
-          !mov.abonoId) {
+          ['abono','gasto','entrega','cambio'].includes(mov.tipo) && !mov.pagoId &&
+          !mov.abonoId && !mov.unidadesDevueltas && !mov.entregaId) {
         for (const archivar of [false,true]) tarjeta.append(boton(archivar ? 'Archivar' : 'Editar',()=>{
           const motivo = input();
           motivo.required = true;
@@ -388,7 +374,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           monto.min = monto.step = mov.moneda === 'CLP' ? '1' : '0.01';
           monto.required = true;
           guardarFormulario([
-            nodo('p',("" + String((archivar ? 'Archivar' : 'Editar')) + " · " + String((mov.concepto)) + " · " + String((dinero(mov.monto,mov.moneda))) + "")),
+            nodo('p',`${archivar ? 'Archivar' : 'Editar'} · ${mov.concepto} · ${dinero(mov.monto,mov.moneda)}`),
             ...(!archivar ? [campo('Concepto',concepto),campo('Monto en ' + mov.moneda,monto)] : []),
             ...(!archivar && mov.tipo === 'cambio' ? [campo('Monto recibido en ' + mov.monedaRecibida,recibido)] : []),
             campo('Motivo',motivo)
