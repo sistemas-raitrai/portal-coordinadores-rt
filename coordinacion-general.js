@@ -1,6 +1,6 @@
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 import { abrirManifiestoGeneral } from './coordinacion-general-manifiesto.js?v=1';
-import { mostrarCaja } from './coordinacion-general-caja.js?v=20261210-caja-movimientos';
+import { mostrarCaja } from './coordinacion-general-caja.js?v=20261210-caja-acumulada';
 import { auth, db } from './firebase-init-portal.js';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-auth.js';
 
@@ -47,7 +47,7 @@ async function api(action, data = {}) {
   const vista = vistaCoordinadorId;
   const vistaActual = generation;
   const destinoVista = vista ? $('destino').value : '';
-  const escritura = /Guardar|Crear|Subir|Confirmar|Resolver|Enviar|Marcar|Asistencia|^generalVoucherLote$|^my(?:Profile|Asset)Save$/.test(action);
+  const escritura = /Guardar|Crear|Subir|Confirmar|Eliminar|Corregir|Resolver|Enviar|Marcar|Asistencia|^generalVoucherLote$|^my(?:Profile|Asset)Save$/.test(action);
   if (vista && escritura) cambiosVistaEnCurso++;
   try {
     const token = await usuario.getIdToken();
