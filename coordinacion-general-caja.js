@@ -290,8 +290,12 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         archivoBancario.accept = comprobante.accept;
         const detalleGasto = nodo('div');
         const salidaGasto = select([['original','Moneda de la compra'],['CLP','Cargo en pesos chilenos']]);
-        detalleGasto.append(campo('Monto cobrado por el banco en CLP',monto),
-          campo('Comprobante bancario del cargo en CLP',archivoBancario));
+        if (tipo === 'gasto') {
+          detalleGasto.append(
+            campo('Monto cobrado por el banco en CLP', monto),
+            campo('Comprobante bancario del cargo en CLP', archivoBancario)
+          );
+        }
         function configurarImportes() {
           monto.min = monto.step = moneda.value === 'CLP' ? '1' : '0.01';
           montoLocal.min = montoLocal.step = monedaLocal.value === 'CLP' ? '1' : '0.01';
