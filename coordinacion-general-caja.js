@@ -78,7 +78,7 @@ function descargar(datos) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function mostrarCaja({ api, destino = '', panel, vigente = () => true, soloPersonal = false, filtroFondo = '' }) {
+export async function mostrarCaja({ api, destino = '', panel, vigente = () => true, soloPersonal = false, fondosVisibles }) {
   panel.textContent = 'Cargando Caja…';
   let catalogo;
   try {
@@ -93,18 +93,47 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       ? [...FONDOS.map(([fondo,titulo]) => [fondo === 'entretencion' && destino ? titulo + ' · ' + destino : titulo,caja.saldosPorFondo[fondo]]),
         ...(saldoAnterior ? [['Saldo anterior', caja.saldoAnterior]] : [])]
       : [['Saldo disponible', caja.saldos]];
-    for (const [titulo, valores] of tarjetas) {
-      const tarjeta = nodo('article');
-      tarjeta.append(nodo('h3',titulo),nodo('p',mostrarSaldos(valores)));
-      saldos.append(tarjeta);
+    const opcionesVista = [...FONDOS, ...(saldoAnterior ? [['anterior','Saldo anterior']] : [])];
+    const claveVista = 'raitrai-caja-fondos:' + (caja.id || '');
+    let seleccion = fondosVisibles;
+    if (seleccion == null && !soloPersonal && caja.general) {
+      try { seleccion = JSON.parse(localStorage.getItem(claveVista)); } catch {}
     }
-    const filtro = select([['','Todas'], ...FONDOS,
-      ...(saldoAnterior ? [['anterior','Saldo anterior']] : [])]);
-    filtro.value = filtroFondo;
-    if (!filtro.selectedOptions.length) filtro.value = '';
-    const selectorCaja = campo('Ver caja', filtro);
+    const visibles = new Set(Array.isArray(seleccion) ? seleccion : opcionesVista.map(([id]) => id));
+    const selectorCaja = nodo('fieldset');
     selectorCaja.hidden = soloPersonal || !caja.general;
-    const coincideFondo = fondo => !filtro.value || (String(fondo || '').split(':')[0] || 'anterior') === filtro.value;
+    selectorCaja.className = 'cg-caja-secundarias';
+    selectorCaja.append(nodo('legend','Fondos visibles'));
+    for (const [id,titulo] of opcionesVista) {
+      const interruptor = boton('',()=>{
+        if (visibles.has(id)) visibles.delete(id);
+        else visibles.add(id);
+        actualizar();
+        try { localStorage.setItem(claveVista,JSON.stringify([...visibles])); } catch {}
+        pintarVista();
+      });
+      interruptor.setAttribute('role','switch');
+      interruptor.setAttribute('aria-label',titulo);
+      function actualizar() {
+        const activo = visibles.has(id);
+        interruptor.setAttribute('aria-checked',String(activo));
+        interruptor.textContent = titulo + ' · ' + (activo ? 'ON' : 'OFF');
+        interruptor.style.opacity = activo ? '1' : '.65';
+      }
+      actualizar();
+      selectorCaja.append(interruptor);
+    }
+    const coincideFondo = fondo => selectorCaja.hidden ||
+      visibles.has(String(fondo || '').split(':')[0] || 'anterior');
+    function pintarSaldos() {
+      saldos.replaceChildren();
+      for (const [indice,[titulo,valores]] of tarjetas.entries()) {
+        if (!selectorCaja.hidden && !visibles.has(opcionesVista[indice]?.[0])) continue;
+        const tarjeta = nodo('article');
+        tarjeta.append(nodo('h3',titulo),nodo('p',mostrarSaldos(valores)));
+        saldos.append(tarjeta);
+      }
+    }
     const recibidoCaja = nodo('details');
     recibidoCaja.className = 'cg-caja-recibido';
     const acciones = nodo('div');
@@ -148,7 +177,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     pendientes.className = 'cg-caja-pendientes';
     pendientes.hidden = true;
     pendientes.append(nodo('h3','Pendientes'));
-    panel.replaceChildren(estilo,saldos,selectorCaja,recibidoCaja,acciones,formulario,estado,pendientes,lista);
+    panel.replaceChildren(estilo,selectorCaja,saldos,recibidoCaja,acciones,formulario,estado,pendientes,lista);
 
     async function pedirCatalogo() {
       catalogo ||= await api('generalCajaCatalogo',{destino});
@@ -170,7 +199,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         estado.textContent = 'Guardando…';
         try {
           await enviar(id);
-          if (vigente()) await mostrarCaja({api,destino,panel,vigente,soloPersonal,filtroFondo:filtro.value});
+          if (vigente()) await mostrarCaja({api,destino,panel,vigente,soloPersonal,fondosVisibles:[...visibles]});
         } catch (error) {
           if (vigente()) estado.textContent = error.message;
           guardar.disabled = false;
@@ -306,24 +335,68 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         const otro = input();
         const labelOtro = campo('Nombre del proveedor',otro);
         labelOtro.hidden = true;
+        const montoProveedor = input('number');
+        const respaldoProveedor = input('file');
+        respaldoProveedor.accept = comprobante.accept;
+        const respaldoBanco = input('file');
+        respaldoBanco.accept = comprobante.accept;
+        const forma = select(['EFECTIVO','TRANSFERENCIA','TARJETA','Envío Global66','OTRO'].map(x=>[x,x]));
+        const modoPago = select([['registrar','Registrar pago realizado'],['pendiente','Dejar pendiente']]);
         if (tipo === 'pago') {
           proveedor.required = true;
           monedaProveedor.required = true;
+          const detalleRealizado = nodo('div');
+          const cargoBanco = campo('Comprobante bancario del cargo en CLP',respaldoBanco);
+          detalleRealizado.append(campo('Monto pagado al proveedor',montoProveedor),
+            campo('Comprobante del proveedor',respaldoProveedor));
+          function configurarPago() {
+            const delegado = Boolean(persona?.value);
+            if (delegado) modoPago.value = 'pendiente';
+            modoPago.disabled = delegado;
+            const realizado = modoPago.value === 'registrar';
+            const mismaMoneda = monedaProveedor.value === moneda.value;
+            const requiereBanco = realizado && moneda.value === 'CLP' && !mismaMoneda;
+            detalleRealizado.hidden = !realizado;
+            montoProveedor.required = respaldoProveedor.required = realizado;
+            montoProveedor.disabled = respaldoProveedor.disabled = !realizado;
+            montoProveedor.min = montoProveedor.step = monedaProveedor.value === 'CLP' ? '1' : '0.01';
+            campoMonto.hidden = realizado && mismaMoneda;
+            monto.required = !campoMonto.hidden;
+            monto.disabled = campoMonto.hidden;
+            campoMonto.firstChild.textContent = requiereBanco ? 'Monto cobrado por el banco en CLP'
+              : realizado ? 'Monto descontado de Caja en ' + moneda.value : 'Monto previsto que saldrá de Caja';
+            cargoBanco.hidden = respaldoBanco.disabled = !requiereBanco;
+            respaldoBanco.required = requiereBanco;
+            forma.disabled = !realizado;
+            forma.parentElement.hidden = !realizado;
+          }
           proveedor.addEventListener('change',()=> {
             const item = datos.proveedores.find(x=>proveedor.value === x.tipo + ':' + x.id);
             monedaProveedor.value = item?.monedaObligacion || '';
             labelOtro.hidden = proveedor.value !== 'otro';
             otro.required = !labelOtro.hidden;
+            configurarPago();
           });
-          campos.splice(1,0,campo('Proveedor / servicio',proveedor),labelOtro,
-            campo('Moneda del pago al proveedor',monedaProveedor));
+          const camposPersona = campos.splice(campos.indexOf(campoMonto) + 1);
+          campos.splice(1,campos.length,campo('Proveedor / servicio',proveedor),labelOtro,
+            ...camposPersona,campo('Acción',modoPago),campo('Moneda del pago al proveedor',monedaProveedor),
+            detalleRealizado,campo('Fondo',fondo),campoMoneda,campoMonto,cargoBanco,campo('Forma de pago',forma));
+          for (const control of [monedaProveedor,moneda,modoPago,persona]) control?.addEventListener('change',configurarPago);
+          configurarPago();
         }
         guardarFormulario(campos,'Guardar',async id => {
           const [proveedorTipo, proveedorId] = proveedor.value.split(/:(.*)/s);
+          const realizado = tipo === 'pago' && modoPago.value === 'registrar';
+          const salida = realizado && monedaProveedor.value === moneda.value ? montoProveedor.value : monto.value;
+          const confirmacion = realizado ? {
+            pagoId:id,monto:salida,monedaProveedor:monedaProveedor.value,montoProveedor:montoProveedor.value,
+            formaPago:forma.value,archivo:await archivoBase64(respaldoProveedor.files[0]),
+            archivoBancario:respaldoBanco.required ? await archivoBase64(respaldoBanco.files[0]) : null
+          } : null;
           await api('generalCajaGuardar',{
             id,tipo,destino,
             moneda:tipo === 'gasto' ? (archivoBancario.required ? 'CLP' : monedaLocal.value) : moneda.value,
-            monto:tipo === 'gasto' && !archivoBancario.required ? montoLocal.value : monto.value,
+            monto:tipo === 'gasto' && !archivoBancario.required ? montoLocal.value : salida,
             concepto:concepto.value,monedaProveedor:monedaProveedor.value,fondoRecibido:fondoRecibido.value,
             monedaRecibida:monedaRecibida.value,montoRecibido:montoRecibido.value,
             fondo:tipo === 'devolucion' ? '' : fondo.value,
@@ -333,6 +406,13 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
             proveedorTipo,proveedorId,proveedorNombre:otro.value,
             archivo:comprobante.required ? await archivoBase64(comprobante.files[0]) : null
           });
+          if (confirmacion) {
+            try {
+              await api('generalCajaConfirmarPago',{...confirmacion,id:id + '-confirmar'});
+            } catch (error) {
+              throw new Error('El pago fue creado. Reintenta aquí o revisa el mismo registro en Pendientes. ' + error.message);
+            }
+          }
         });
       } catch (error) {
         if (vigente()) formulario.textContent = error.message;
@@ -367,6 +447,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       ...caja.movimientos.filter(mov => mov.tipo === 'pago_ejecutado' && !mov.archivado).map(mov => mov.pagoId)
     ]);
     function pintarVista() {
+      pintarSaldos();
       pendientes.replaceChildren(nodo('h3','Pendientes'));
       pendientes.hidden = true;
       for (const pago of pagosPendientes.filter(pago =>
@@ -445,7 +526,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           ...[true,false].map(aprobar => boton(aprobar ? 'Aprobar' : 'Rechazar', async () => {
             try {
               await api('generalCajaResolverBorrador',{id:crypto.randomUUID(),borradorId:borrador.id,aprobar});
-              if (vigente()) await mostrarCaja({api,destino,panel,vigente,soloPersonal,filtroFondo:filtro.value});
+              if (vigente()) await mostrarCaja({api,destino,panel,vigente,soloPersonal,fondosVisibles:[...visibles]});
             } catch(error) { estado.textContent = error.message; }
           })));
         pendientes.hidden = false;
@@ -627,7 +708,6 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       return detalle;
     }
 
-    filtro.addEventListener('change',pintarVista);
     pintarVista();
   } catch (error) {
     if (vigente()) panel.textContent = error.message;
