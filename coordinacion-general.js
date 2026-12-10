@@ -1,6 +1,6 @@
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 import { abrirManifiestoGeneral } from './coordinacion-general-manifiesto.js?v=1';
-import { mostrarCaja } from './coordinacion-general-caja.js?v=20261210-caja-dos-pasos';
+import { mostrarCaja } from './coordinacion-general-caja.js?v=20261210-caja-tarjetas';
 import { auth, db } from './firebase-init-portal.js';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-auth.js';
 
