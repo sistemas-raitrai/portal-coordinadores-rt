@@ -89,50 +89,45 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const saldoAnterior = Object.values(caja.saldoAnterior || {}).some(monto => monto > 0);
     const saldos = nodo('div');
     saldos.className = 'cg-caja-saldos';
-    const tarjetas = !soloPersonal && caja.general && caja.saldosPorFondo
-      ? [...FONDOS.map(([fondo,titulo]) => [fondo === 'entretencion' && destino ? titulo + ' · ' + destino : titulo,caja.saldosPorFondo[fondo]]),
-        ...(saldoAnterior ? [['Saldo anterior', caja.saldoAnterior]] : [])]
-      : [['Saldo disponible', caja.saldos]];
-    const opcionesVista = [...FONDOS, ...(saldoAnterior ? [['anterior','Saldo anterior']] : [])];
+    const filtrarFondos = !soloPersonal && caja.general && Boolean(caja.saldosPorFondo);
+    const tarjetas = filtrarFondos
+      ? [...FONDOS.map(([id,titulo]) => [id, id === 'entretencion' && destino ? titulo + ' · ' + destino : titulo,
+          caja.saldosPorFondo[id]]), ...(saldoAnterior ? [['anterior','Saldo anterior',caja.saldoAnterior]] : [])]
+      : [['','Saldo disponible',caja.saldos]];
     const claveVista = 'raitrai-caja-fondos:' + (caja.id || '');
     let seleccion = fondosVisibles;
-    if (seleccion == null && !soloPersonal && caja.general) {
+    if (seleccion == null && filtrarFondos) {
       try { seleccion = JSON.parse(localStorage.getItem(claveVista)); } catch {}
     }
-    const visibles = new Set(Array.isArray(seleccion) ? seleccion : opcionesVista.map(([id]) => id));
-    const selectorCaja = nodo('fieldset');
-    selectorCaja.hidden = soloPersonal || !caja.general;
-    selectorCaja.className = 'cg-caja-secundarias';
-    selectorCaja.append(nodo('legend','Fondos visibles'));
-    for (const [id,titulo] of opcionesVista) {
-      const interruptor = boton('',()=>{
-        if (visibles.has(id)) visibles.delete(id);
-        else visibles.add(id);
+    const visibles = new Set(Array.isArray(seleccion) ? seleccion : tarjetas.map(([id]) => id));
+    const coincideFondo = fondo => !filtrarFondos || visibles.has(String(fondo || '').split(':')[0] || 'anterior');
+
+    for (const [id,titulo,valores] of tarjetas) {
+      const tarjeta = nodo('article');
+      const encabezado = nodo('div');
+      encabezado.className = 'cg-caja-saldo-cabecera';
+      encabezado.append(nodo('h3',titulo));
+      if (filtrarFondos) {
+        const interruptor = boton('',()=>{
+          if (visibles.has(id)) visibles.delete(id);
+          else visibles.add(id);
+          actualizar();
+          try { localStorage.setItem(claveVista,JSON.stringify([...visibles])); } catch {}
+          pintarVista();
+        });
+        interruptor.className = 'cg-caja-interruptor';
+        interruptor.setAttribute('role','switch');
+        interruptor.setAttribute('aria-label','Mostrar movimientos de ' + titulo);
+        function actualizar() {
+          const activo = visibles.has(id);
+          interruptor.setAttribute('aria-checked',String(activo));
+          interruptor.textContent = activo ? 'ON' : 'OFF';
+        }
         actualizar();
-        try { localStorage.setItem(claveVista,JSON.stringify([...visibles])); } catch {}
-        pintarVista();
-      });
-      interruptor.setAttribute('role','switch');
-      interruptor.setAttribute('aria-label',titulo);
-      function actualizar() {
-        const activo = visibles.has(id);
-        interruptor.setAttribute('aria-checked',String(activo));
-        interruptor.textContent = titulo + ' · ' + (activo ? 'ON' : 'OFF');
-        interruptor.style.opacity = activo ? '1' : '.65';
+        encabezado.append(interruptor);
       }
-      actualizar();
-      selectorCaja.append(interruptor);
-    }
-    const coincideFondo = fondo => selectorCaja.hidden ||
-      visibles.has(String(fondo || '').split(':')[0] || 'anterior');
-    function pintarSaldos() {
-      saldos.replaceChildren();
-      for (const [indice,[titulo,valores]] of tarjetas.entries()) {
-        if (!selectorCaja.hidden && !visibles.has(opcionesVista[indice]?.[0])) continue;
-        const tarjeta = nodo('article');
-        tarjeta.append(nodo('h3',titulo),nodo('p',mostrarSaldos(valores)));
-        saldos.append(tarjeta);
-      }
+      tarjeta.append(encabezado,nodo('p',mostrarSaldos(valores)));
+      saldos.append(tarjeta);
     }
     const recibidoCaja = nodo('details');
     recibidoCaja.className = 'cg-caja-recibido';
@@ -153,6 +148,13 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       .cg-caja-pendientes article {background:#fff9e5;border-left:4px solid #efbc00}
       .cg-caja-pendientes h3 {margin-top:1rem}
       .cg-caja-saldos p {white-space:pre-line}
+      .cg-caja-saldo-cabecera {display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+      .cg-caja-interruptor {
+        flex:0 0 auto;width:auto;min-width:44px;min-height:44px;padding:0 8px;border-radius:999px;
+        color:#25264a;background:#e7e8ef;border:1px solid #b7bfd3;text-align:center;
+        font-size:.75rem;font-weight:700
+      }
+      .cg-caja-interruptor[aria-checked="true"] {color:#fff;background:#506399;border-color:#506399}
       .cg-caja-importe {font-weight:700}
       .cg-caja-importe.ingreso {color:#17643b}
       .cg-caja-importe.egreso {color:#a32232}
@@ -177,7 +179,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     pendientes.className = 'cg-caja-pendientes';
     pendientes.hidden = true;
     pendientes.append(nodo('h3','Pendientes'));
-    panel.replaceChildren(estilo,selectorCaja,saldos,recibidoCaja,acciones,formulario,estado,pendientes,lista);
+    panel.replaceChildren(estilo,saldos,recibidoCaja,acciones,formulario,estado,pendientes,lista);
 
     async function pedirCatalogo() {
       catalogo ||= await api('generalCajaCatalogo',{destino});
@@ -399,7 +401,6 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       ...caja.movimientos.filter(mov => mov.tipo === 'pago_ejecutado' && !mov.archivado).map(mov => mov.pagoId)
     ]);
     function pintarVista() {
-      pintarSaldos();
       pendientes.replaceChildren(nodo('h3','Pendientes'));
       pendientes.hidden = true;
       for (const pago of pagosPendientes.filter(pago =>
