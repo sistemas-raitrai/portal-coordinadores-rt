@@ -202,9 +202,11 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         const requierePersona = abonoAdmin || ['entrega','pago'].includes(tipo) || (tipo === 'gasto' && !caja.general);
         const registrarOrigen = tipo === 'abono';
         const opcionesFondo = tipo === 'gasto' ? FONDOS.filter(([id]) => id === 'coordinacion' || id === 'entretencion')
-          : tipo === 'pago' ? FONDOS.filter(([id]) => id === 'proveedores') : FONDOS;
+          : FONDOS;
         const fondo = select([...opcionesFondo,
           ...(saldoAnterior && ['gasto','pago','entrega'].includes(tipo) ? [['','Saldo anterior']] : [])]);
+        if (tipo === 'pago') fondo.value = 'proveedores';
+        const fondoRecibido = select(opcionesFondo);
         const datos = requierePersona || registrarOrigen ? await pedirCatalogo() : null;
         if (!vigente()) return;
         const moneda = select((entrega ? [entrega.moneda] : MONEDAS).map(x=>[x,x]));
@@ -225,10 +227,10 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         comprobante.accept = 'application/pdf,image/jpeg,image/png';
         comprobante.required = ['abono','gasto','cambio'].includes(tipo);
         const campos = [campo('Concepto',concepto)];
-        if (tipo !== 'devolucion') campos.push(campo('Fondo',fondo));
+        if (tipo !== 'devolucion') campos.push(campo(tipo === 'cambio' ? 'Fondo de origen' : 'Fondo',fondo));
         const campoMoneda = campo(tipo === 'pago' ? 'Moneda que sale de Caja' : 'Moneda',moneda);
-        const campoMonto = campo(tipo === 'gasto' ? 'Monto descontado de Caja' : 'Monto',monto);
-        campos.push(campoMoneda,campoMonto);
+        const campoMonto = campo(tipo === 'pago' ? 'Monto previsto que saldrá de Caja' : 'Monto',monto);
+        if (tipo !== 'gasto') campos.push(campoMoneda,campoMonto);
         const monedaRecibida = select(MONEDAS.map(m => [m,m]));
         monedaRecibida.value = 'ARS';
         const montoRecibido = input('number');
@@ -246,30 +248,34 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           actualizarTasa();
           campoMoneda.firstChild.textContent = 'Moneda entregada';
           campoMonto.firstChild.textContent = 'Monto entregado';
-          campos.push(campo('Moneda recibida',monedaRecibida),campo('Monto recibido',montoRecibido),tasa);
+          campos.push(campo('Fondo de destino',fondoRecibido),campo('Moneda recibida',monedaRecibida),campo('Monto recibido',montoRecibido),tasa);
         }
         const origen = registrarOrigen
           ? buscadorPersonas(datos.personas.filter(p => p.id !== caja.id), 'Rai Trai', 'Entregado por') : null;
         if (origen) campos.push(...origen.filtros);
-        const monedaLocal = select(['BRL','ARS','CLP'].map(m => [m,m]));
-        if (normal(destino).includes('bariloche')) monedaLocal.value = 'ARS';
+        const monedaLocal = select(MONEDAS.map(m => [m,m]));
         const montoLocal = input('number');
         const archivoBancario = input('file');
         archivoBancario.accept = comprobante.accept;
         const detalleGasto = nodo('div');
-        detalleGasto.append(campo('Moneda de la compra',monedaLocal),campo('Monto en moneda local',montoLocal),
+        const salidaGasto = select([['original','Moneda de la compra'],['CLP','Cargo en pesos chilenos']]);
+        detalleGasto.append(campo('Monto cobrado por el banco en CLP',monto),
           campo('Comprobante bancario del cargo en CLP',archivoBancario));
-        const etiquetaArchivo = campo(tipo === 'gasto' ? 'Comprobante de la compra' : 'Comprobante de recepción',comprobante);
         function configurarImportes() {
-          const gastoCLP = tipo === 'gasto' && moneda.value === 'CLP' && ['coordinacion','entretencion'].includes(fondo.value);
           monto.min = monto.step = moneda.value === 'CLP' ? '1' : '0.01';
           montoLocal.min = montoLocal.step = monedaLocal.value === 'CLP' ? '1' : '0.01';
-          detalleGasto.hidden = !gastoCLP;
-          montoLocal.required = archivoBancario.required = gastoCLP;
+          if (tipo !== 'gasto') return;
+          salidaGasto.disabled = monedaLocal.value === 'CLP';
+          if (salidaGasto.disabled) salidaGasto.value = 'original';
+          const requiereBanco = salidaGasto.value === 'CLP';
+          detalleGasto.hidden = !requiereBanco;
+          monto.required = archivoBancario.required = requiereBanco;
+          monto.disabled = archivoBancario.disabled = !requiereBanco;
+          monto.min = monto.step = '1';
         }
-        fondo.addEventListener('change',configurarImportes);
         moneda.addEventListener('change',configurarImportes);
         monedaLocal.addEventListener('change',configurarImportes);
+        salidaGasto.addEventListener('change',configurarImportes);
         configurarImportes();
         const fecha = input('date', new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Santiago'}).format(new Date()));
         if (tipo === 'abono') {
@@ -278,8 +284,13 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           campos.push(campo('Fecha de recepción',fecha));
         }
         if (tipo === 'pago') campos.push(campo('Grupo asociado',grupo));
-        if (comprobante.required) campos.push(etiquetaArchivo);
-        if (tipo === 'gasto') campos.push(detalleGasto);
+        if (tipo === 'gasto') {
+          montoLocal.required = true;
+          campos.push(campo('Moneda de la compra',monedaLocal),campo('Monto original',montoLocal),
+            campo('Comprobante de la compra',comprobante),campo('Descontar de Caja en',salidaGasto),detalleGasto);
+        } else if (comprobante.required) {
+          campos.push(campo(tipo === 'cambio' ? 'Comprobante del cambio' : 'Comprobante de recepción',comprobante));
+        }
         let persona;
         if (requierePersona) {
           const personas = datos.personas.filter(p => p.id !== caja.id &&
@@ -291,21 +302,29 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         }
         const proveedor = select([['','Selecciona un proveedor'],['otro','Otro proveedor'],
           ...(datos?.proveedores || []).map(x=>[`${x.tipo}:${x.id}`, `${x.nombre} · ${x.servicio}`])]);
+        const monedaProveedor = select([['','Selecciona la moneda'],...MONEDAS.map(m => [m,m])]);
         const otro = input();
         const labelOtro = campo('Nombre del proveedor',otro);
         labelOtro.hidden = true;
         if (tipo === 'pago') {
           proveedor.required = true;
+          monedaProveedor.required = true;
           proveedor.addEventListener('change',()=> {
+            const item = datos.proveedores.find(x=>proveedor.value === x.tipo + ':' + x.id);
+            monedaProveedor.value = item?.monedaObligacion || '';
             labelOtro.hidden = proveedor.value !== 'otro';
             otro.required = !labelOtro.hidden;
           });
-          campos.push(campo('Proveedor / servicio',proveedor), labelOtro);
+          campos.splice(1,0,campo('Proveedor / servicio',proveedor),labelOtro,
+            campo('Moneda del pago al proveedor',monedaProveedor));
         }
         guardarFormulario(campos,'Guardar',async id => {
           const [proveedorTipo, proveedorId] = proveedor.value.split(/:(.*)/s);
           await api('generalCajaGuardar',{
-            id,tipo,destino,moneda:moneda.value,monto:monto.value,concepto:concepto.value,
+            id,tipo,destino,
+            moneda:tipo === 'gasto' ? (archivoBancario.required ? 'CLP' : monedaLocal.value) : moneda.value,
+            monto:tipo === 'gasto' && !archivoBancario.required ? montoLocal.value : monto.value,
+            concepto:concepto.value,monedaProveedor:monedaProveedor.value,fondoRecibido:fondoRecibido.value,
             monedaRecibida:monedaRecibida.value,montoRecibido:montoRecibido.value,
             fondo:tipo === 'devolucion' ? '' : fondo.value,
             entregadoPorId:origen?.persona.value || '', monedaLocal:monedaLocal.value, montoLocal:montoLocal.value,
@@ -360,35 +379,61 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         const inicio = iniciados.get(pago.id);
         if (fechaCaja(inicio?.fecha)) tarjeta.append(nodo('small','Iniciado el ' + fechaVisible(inicio.fecha)));
         if (pago.responsableId === caja.id) tarjeta.append(boton('Registrar pago y comprobante',()=>{
-          const monto = input('number',String(pago.monto));
-          monto.required = true;
+          const monedaProveedor = select([['','Selecciona la moneda'],...MONEDAS.map(m => [m,m])]);
+          monedaProveedor.value = pago.monedaPrevistaProveedor || pago.proveedor?.monedaObligacion || pago.moneda;
+          monedaProveedor.required = true;
+          const montoProveedor = input('number');
+          montoProveedor.required = true;
+          const monto = input('number');
           monto.min = monto.step = pago.moneda === 'CLP' ? '1' : '0.01';
           monto.max = String(pago.monto);
-          const monedaProveedor = select(MONEDAS.map(m => [m,m]));
-          monedaProveedor.value = pago.moneda;
-          const montoProveedor = input('number');
-          const detalleProveedor = campo('Monto pagado al proveedor',montoProveedor);
-          function configurarProveedor() {
-            const distinta = monedaProveedor.value !== pago.moneda;
-            detalleProveedor.hidden = !distinta;
-            montoProveedor.required = distinta;
-            montoProveedor.min = montoProveedor.step = monedaProveedor.value === 'CLP' ? '1' : '0.01';
-          }
-          monedaProveedor.addEventListener('change',configurarProveedor);
-          configurarProveedor();
-          const forma = select(['EFECTIVO','TRANSFERENCIA','Envío Global66','OTRO'].map(x=>[x,x]));
           const comprobante = input('file');
           comprobante.required = true;
           comprobante.accept = 'application/pdf,image/jpeg,image/png';
-          guardarFormulario([campo('Monto que salió de Caja · ' + pago.moneda,monto),
-            campo('Moneda del pago al proveedor',monedaProveedor),detalleProveedor,campo('Forma de pago',forma),
-            campo('Comprobante',comprobante)], 'Confirmar pago', async id => {
-            await api('generalCajaConfirmarPago',{id,pagoId:pago.id,monto:monto.value,
-              monedaProveedor:monedaProveedor.value, montoProveedor:montoProveedor.required ? montoProveedor.value : monto.value,
-              formaPago:forma.value,archivo:await archivoBase64(comprobante.files[0])});
+          const archivoBancario = input('file');
+          archivoBancario.accept = comprobante.accept;
+          const cargo = campo('Monto cobrado por el banco en CLP',monto);
+          const respaldoBanco = campo('Comprobante bancario del cargo en CLP',archivoBancario);
+          function configurarProveedor() {
+            const distinta = monedaProveedor.value !== pago.moneda;
+            const requiereBanco = distinta && pago.moneda === 'CLP';
+            cargo.hidden = !distinta;
+            cargo.firstChild.textContent = requiereBanco ? 'Monto cobrado por el banco en CLP'
+              : 'Monto descontado de Caja en ' + pago.moneda;
+            monto.required = distinta;
+            monto.disabled = !distinta;
+            respaldoBanco.hidden = archivoBancario.disabled = !requiereBanco;
+            archivoBancario.required = requiereBanco;
+            montoProveedor.min = montoProveedor.step = monedaProveedor.value === 'CLP' ? '1' : '0.01';
+            if (distinta) montoProveedor.removeAttribute('max');
+            else montoProveedor.max = String(pago.monto);
+          }
+          monedaProveedor.addEventListener('change',configurarProveedor);
+          configurarProveedor();
+          const forma = select(['EFECTIVO','TRANSFERENCIA','TARJETA','Envío Global66','OTRO'].map(x=>[x,x]));
+          guardarFormulario([campo('Moneda del pago al proveedor',monedaProveedor),
+            campo('Monto pagado al proveedor',montoProveedor),campo('Comprobante del proveedor',comprobante),
+            cargo,respaldoBanco,campo('Forma de pago',forma)], 'Confirmar pago', async id => {
+            await api('generalCajaConfirmarPago',{id,pagoId:pago.id,monto:monto.required ? monto.value : montoProveedor.value,
+              monedaProveedor:monedaProveedor.value,montoProveedor:montoProveedor.value,formaPago:forma.value,
+              archivo:await archivoBase64(comprobante.files[0]),
+              archivoBancario:archivoBancario.required ? await archivoBase64(archivoBancario.files[0]) : null});
           });
           formulario.scrollIntoView({block:'nearest',behavior:'smooth'});
         }));
+        if (caja.id && [pago.generalId, pago.responsableId].includes(caja.id)) {
+          tarjeta.append(boton('Eliminar pago pendiente',()=>{
+            const aviso = pago.generalId !== pago.responsableId
+              ? ' Los fondos entregados se podrán devolver desde el movimiento original.'
+              : '';
+            guardarFormulario([
+              nodo('p', `¿Eliminar el pago pendiente «${pago.concepto}» por ${importeCaja(pago.monto,pago.moneda)}?` + aviso)
+            ], 'Confirmar eliminación', async id => {
+              await api('generalCajaEliminarPago',{id,pagoId:pago.id});
+            });
+            formulario.querySelector('button').focus();
+          }));
+        }
         pendientes.hidden = false;
         pendientes.append(tarjeta);
       }
@@ -408,7 +453,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       }
 
       const movimientos = caja.movimientos
-        .filter(mov => coincideFondo(mov.fondo ?? iniciados.get(mov.pagoId)?.fondo))
+        .filter(mov => coincideFondo(mov.fondo ?? iniciados.get(mov.pagoId)?.fondo) ||
+          (mov.tipo === 'cambio' && mov.fondoRecibido != null && coincideFondo(mov.fondoRecibido)))
         .filter(mov => mov.tipo !== 'pago_iniciado' || mov.archivado || !mov.pagoId || !pagosVinculados.has(mov.pagoId))
         .sort((a,b) => fechaCaja(b.fecha).localeCompare(fechaCaja(a.fecha)));
       const recibidoPorFondo = new Map();
@@ -500,7 +546,9 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         importeConFlecha(mov.monto,mov.moneda,sentidoMovimiento(mov)));
       if (mov.tipo === 'cambio') resumen.append(' → ',
         importeConFlecha(mov.montoRecibido,mov.monedaRecibida,mov.archivado ? '' : 'ingreso'));
-      resumen.append(nodo('small',tipo + ' · ' + fondo + (mov.archivado ? ' · Archivado' : '')));
+      resumen.append(nodo('small',tipo + ' · ' + fondo + (mov.archivado ? ' · Archivado' : '') +
+        (mov.tipo === 'pago_delegado' && caja.pagos.some(pago =>
+          pago.id === mov.pagoId && pago.estado === 'cancelado') ? ' · Pago eliminado' : '')));
       const tarjeta = nodo('article');
       detalle.append(resumen,tarjeta);
       tarjeta.append(nodo('p',fechaVisible(mov.fecha)));
@@ -512,7 +560,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         const nombre = proveedor?.proveedorNombre || proveedor?.hotelNombre;
         if (nombre) tarjeta.append(nodo('p','Proveedor · ' + nombre));
       }
-      if (mov.tipo === 'cambio') tarjeta.append(nodo('p','Recibido · ' + dinero(mov.montoRecibido,mov.monedaRecibida)));
+      if (mov.tipo === 'cambio') tarjeta.append(nodo('p','Recibido en ' + nombreFondo(mov.fondoRecibido ?? mov.fondo) +
+        ' · ' + dinero(mov.montoRecibido,mov.monedaRecibida)));
       if (mov.fondo) tarjeta.append(nodo('p',nombreFondo(mov.fondo)));
       if (mov.entregadoPor) tarjeta.append(nodo('p','Entregado por ' + mov.entregadoPor.nombre));
       if (mov.compraLocal) tarjeta.append(nodo('p','Compra local · ' + dinero(mov.compraLocal.monto,mov.compraLocal.moneda)));
@@ -520,9 +569,26 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         tarjeta.append(nodo('p','Pagado al proveedor · ' + dinero(mov.montoProveedor,mov.monedaProveedor)));
       }
       for (const [visible,clase,titulo] of [
-        [mov.comprobante,'principal',mov.compraLocal ? 'Ver comprobante de compra' : 'Ver comprobante'],
+        [mov.comprobante,'principal',mov.compraLocal ? 'Ver comprobante de compra' : mov.tipo === 'pago_ejecutado' ? 'Ver comprobante del proveedor' : 'Ver comprobante'],
         [mov.comprobanteBancario,'bancario','Ver comprobante bancario']
       ]) if (visible) tarjeta.append(botonComprobante(mov,clase,titulo));
+      if (mov.tipo === 'pago_ejecutado' && mov.emisorId === caja.id && !mov.archivado &&
+          mov.estadoAbonoVinculado !== 'ARCHIVADO') {
+        tarjeta.append(boton('Corregir desembolso de Caja',()=>{
+          const monto = input('number',String(mov.monto));
+          monto.required = true;
+          monto.min = monto.step = mov.moneda === 'CLP' ? '1' : '0.01';
+          const motivo = input();
+          motivo.required = true;
+          motivo.maxLength = 200;
+          guardarFormulario([campo('Desembolso de Caja en ' + mov.moneda,monto),campo('Motivo',motivo)],
+            'Guardar desembolso',async id => {
+              await api('generalCajaCorregir',{id,movimientoId:mov.id,version:mov.versionCorreccion || 0,
+                corregirDesembolso:true,monto:monto.value,motivo:motivo.value});
+            });
+          formulario.scrollIntoView({block:'nearest',behavior:'smooth'});
+        }));
+      }
       if (mov.archivado) tarjeta.append(nodo('p','Archivado · ' + (mov.motivoCorreccion || '')));
       if (!soloPersonal && caja.general && mov.actor?.id === caja.id && !mov.archivado &&
           ['abono','gasto','entrega','cambio'].includes(mov.tipo) && !mov.pagoId &&
@@ -554,7 +620,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       if (!mov.archivado && ['entrega','pago_delegado'].includes(mov.tipo)) {
         const pago = caja.pagos.find(x=>x.id === mov.pagoId);
         const disponible = mov.unidades - (mov.unidadesDevueltas || 0) - (pago?.unidadesPagadas || 0);
-        if (disponible > 0 && (!pago || pago.estado === 'pagado')) {
+        if (disponible > 0 && (!pago || ['pagado','cancelado'].includes(pago.estado))) {
           tarjeta.append(boton('Registrar devolución',()=>abrir('devolucion',mov)));
         }
       }
