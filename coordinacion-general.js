@@ -15,7 +15,7 @@ const API = 'https://southamerica-west1-sist-op-rt.cloudfunctions.net/controlCoo
 const $ = id => document.getElementById(id);
 const labels = {
   itinerario: 'Itinerario',
-  hoy: 'Agenda por fecha',
+  hoy: 'Agenda de hoy',
   bitacora: 'Bitácora',
   nomina: 'Nómina y Manifiesto',
   contador: 'Contador',
@@ -24,7 +24,8 @@ const labels = {
   turnosComida: 'Turnos de Comida',
   documentos: 'Documentos',
   vouchers: 'Vouchers',
-  nfc: 'Pulseras NFC',
+  nfc: 'Grabar pulseras',
+  leerPulseras: 'Leer pulseras',
   renuncia: 'Renuncia a actividad',
   encuestas: 'Resultados de encuestas',
   caja: 'Caja'
@@ -611,10 +612,17 @@ function destination() {
   return access.destinos.find(item => item.id === $('destino').value);
 }
 
+function puedeLeerPulserasCoordinacion(){
+  return Boolean(account) && !vistaCoordinadorId &&
+    ['Coordinador general', 'Asistente de coordinación general'].includes(access?.perfil);
+}
+
+function esDestinoBariloche(destino){
+  return /\bbariloche\b/i.test(`${destino?.nombre || ''} ${destino?.id || ''}`);
+}
+
 function puedeAbrirTurnosComida(destino){
-  return !vistaCoordinadorId &&
-    ['Coordinador general', 'Asistente de coordinación general'].includes(access?.perfil) &&
-    /\bbariloche\b/i.test(`${destino?.nombre || ''} ${destino?.id || ''}`);
+  return puedeLeerPulserasCoordinacion() && esDestinoBariloche(destino);
 }
 
 function renderMenu() {
@@ -622,33 +630,63 @@ function renderMenu() {
   section = '';
   $('contenido').hidden = true;
   $('resultado').replaceChildren();
-  $('menu').replaceChildren();
+  const contenedor = $('menu');
+  contenedor.replaceChildren();
   const selected = destination();
   if (!selected) return;
 
-  const menu = [...new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id))];
-  if (puedeAbrirTurnosComida(selected) && !menu.includes('turnosComida')) menu.push('turnosComida');
-  if (selected.modulos.includes('itinerario')) menu.push('vouchers');
-  if (selected.modulos.includes('hoy') && !menu.includes('contador')) menu.push('contador');
-  const orden = ['caja', 'itinerario', 'hoy', 'bitacora', 'vouchers', 'nomina',
-    'contador', 'encuestas', 'nfc', 'hoteles', 'comidas', 'turnosComida', 'documentos', 'renuncia'];
-  menu.sort((a, b) => (orden.includes(a) ? orden.indexOf(a) : orden.length) -
-    (orden.includes(b) ? orden.indexOf(b) : orden.length));
-  for (const id of menu) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = labels[id] || id;
-    if (id === 'caja') button.classList.add('cg-modulo-caja');
-    button.addEventListener('click', () => {
-      for (const item of $('menu').children) item.removeAttribute('aria-current');
-      button.setAttribute('aria-current', 'true');
-      section = id;
-      $('titulo').textContent = labels[id] || id;
-      $('contenido').hidden = false;
-      $('titulo').focus();
-      void openModule();
-    });
-    $('menu').append(button);
+  const disponibles = new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id));
+  // Los accesos adicionales conservan las condiciones del portal.
+  disponibles.delete('turnosComida');
+  disponibles.delete('leerPulseras');
+  if (puedeAbrirTurnosComida(selected)) disponibles.add('turnosComida');
+  if (puedeLeerPulserasCoordinacion()) disponibles.add('leerPulseras');
+  if (disponibles.has('itinerario')) disponibles.add('vouchers');
+  if (disponibles.has('hoy')) disponibles.add('contador');
+
+  const bariloche = esDestinoBariloche(selected);
+  const filas = [
+    ['caja'],
+    ['hoy', 'itinerario'],
+    [bariloche ? 'turnosComida' : 'hoteles', 'comidas'],
+    ['nfc', 'leerPulseras'],
+    ['contador', 'vouchers'],
+    bariloche ? ['nomina', 'hoteles'] : ['nomina'],
+    ['bitacora', 'renuncia'],
+    ['documentos', 'encuestas']
+  ];
+  const ordenados = new Set(filas.flat());
+  for (const id of disponibles) {
+    if (!ordenados.has(id)) filas.push([id]);
+  }
+
+  contenedor.style.display = 'grid';
+  contenedor.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
+  for (const fila of filas) {
+    const visible = fila.filter(id => disponibles.has(id));
+    for (const id of visible) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = labels[id] || id;
+      button.style.whiteSpace = 'normal';
+      if (visible.length === 1) button.style.gridColumn = '1 / -1';
+      if (id === 'caja') button.classList.add('cg-modulo-caja');
+
+      if (id === 'leerPulseras') {
+        button.addEventListener('click', abrirLectorCoordinacion);
+      } else {
+        button.addEventListener('click', () => {
+          for (const item of contenedor.children) item.removeAttribute('aria-current');
+          button.setAttribute('aria-current', 'true');
+          section = id;
+          $('titulo').textContent = labels[id] || id;
+          $('contenido').hidden = false;
+          $('titulo').focus();
+          void openModule();
+        });
+      }
+      contenedor.append(button);
+    }
   }
 }
 
@@ -1187,16 +1225,9 @@ $('grupo').addEventListener('change', () => {
   else if (section === 'nomina' || section === 'fichas') void cargarPasajeros();
 });
 
-const botonLectorCoordinacion = document.createElement('button');
-botonLectorCoordinacion.type = 'button';
-botonLectorCoordinacion.textContent = 'Leer pulseras NFC';
-botonLectorCoordinacion.hidden = true;
-$('sesion-acciones').prepend(botonLectorCoordinacion);
-botonLectorCoordinacion.addEventListener('click', abrirLectorCoordinacion);
-
 async function abrirLectorCoordinacion() {
   const usuario = account;
-  if (!usuario || vistaCoordinadorId) return;
+  if (!puedeLeerPulserasCoordinacion()) return;
   const pagina = new URL('https://comunicaciones-raitrai.vercel.app/');
   const canal = crypto.randomUUID();
   pagina.searchParams.set('coordinacion', canal);
@@ -1353,7 +1384,6 @@ selectorStaff.addEventListener('change', async () => {
 async function cargarVistaGeneral() {
   const request = nuevaVista();
   $('portal').hidden = true;
-  botonLectorCoordinacion.hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
@@ -1372,8 +1402,6 @@ async function cargarVistaGeneral() {
     const permisos = await api('generalAcceso');
     if (request !== generation) return;
     access = permisos;
-    botonLectorCoordinacion.hidden = Boolean(vistaCoordinadorId) ||
-      !['Coordinador general', 'Asistente de coordinación general'].includes(permisos.perfil);
     const { destinos } = access;
     $('perfil').textContent = vistaCoordinadorId
       ? 'Viendo el portal de ' + access.nombreVista + ' · ' + access.perfil
@@ -1398,7 +1426,6 @@ async function cargarVistaGeneral() {
 onAuthStateChanged(auth, async user => {
   const request = nuevaVista();
   $('portal').hidden = true;
-  botonLectorCoordinacion.hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
