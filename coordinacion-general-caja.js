@@ -410,10 +410,45 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       for (const pago of pagosPendientes.filter(pago =>
         coincideFondo(pago.fondo ?? iniciados.get(pago.id)?.fondo ?? 'proveedores'))) {
         const tarjeta = nodo('article');
-        tarjeta.append(nodo('h3','Pago pendiente'), nodo('p', pago.concepto),
-          nodo('p', importeCaja(pago.monto,pago.moneda) + ' · ' +
-            (pago.proveedor?.proveedorNombre || pago.proveedor?.hotelNombre || 'Proveedor')));
-        tarjeta.querySelector('p:last-child').className = 'cg-caja-importe pendiente';
+        
+        const nombreProveedor = String(
+          pago.proveedor?.proveedorNombre ||
+          pago.proveedor?.hotelNombre ||
+          ''
+        ).trim();
+        
+        const encabezado = nodo('h3');
+        
+        encabezado.style.cssText =
+          'display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0;';
+        
+        encabezado.append(
+          nodo('strong', nombreProveedor || 'Proveedor sin identificar'),
+          ' · ',
+          importeConFlecha(
+            pago.monto,
+            pago.moneda,
+            'pendiente'
+          )
+        );
+        
+        tarjeta.append(encabezado);
+        
+        if (pago.concepto) {
+          const asunto = nodo('p', pago.concepto);
+        
+          asunto.style.cssText =
+            'font-weight:500;color:#506399;margin:.35rem 0;';
+        
+          tarjeta.append(asunto);
+        }
+        
+        const estadoPago = nodo('small', 'Pago pendiente · Pago a proveedores');
+        
+        estadoPago.style.cssText =
+          'color:#735200;font-weight:600;';
+        
+        tarjeta.append(estadoPago);
         const inicio = iniciados.get(pago.id);
         if (fechaCaja(inicio?.fecha)) tarjeta.append(nodo('small','Iniciado el ' + fechaVisible(inicio.fecha)));
         if (pago.responsableId === caja.id) tarjeta.append(boton('Ingresar monto final y subir comprobantes',()=>{
@@ -579,91 +614,377 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     function tarjetaMovimiento(mov) {
       const detalle = nodo('details');
       detalle.className = 'cg-caja-mov';
+    
       const resumen = nodo('summary');
       const tipo = etiquetaMovimiento[mov.tipo] || mov.tipo;
-      const fondo = nombreFondo(mov.fondo ?? iniciados.get(mov.pagoId)?.fondo);
-      resumen.append(nodo('strong',mov.concepto || tipo), ' · ',
-        importeConFlecha(mov.monto,mov.moneda,sentidoMovimiento(mov)));
-      if (mov.tipo === 'cambio') resumen.append(' → ',
-        importeConFlecha(mov.montoRecibido,mov.monedaRecibida,mov.archivado ? '' : 'ingreso'));
-      resumen.append(nodo('small',tipo + ' · ' + fondo + (mov.archivado ? ' · Archivado' : '') +
-        (mov.tipo === 'pago_delegado' && caja.pagos.some(pago =>
-          pago.id === mov.pagoId && pago.estado === 'cancelado') ? ' · Pago eliminado' : '')));
+      const fondo = nombreFondo(
+        mov.fondo ?? iniciados.get(mov.pagoId)?.fondo
+      );
+    
+      // Identificar pagos a proveedores
+      const esPagoProveedor = [
+        'pago_ejecutado',
+        'pago_iniciado',
+        'pago_delegado'
+      ].includes(mov.tipo);
+    
+      const pagoVinculado = esPagoProveedor
+        ? caja.pagos.find(pago => pago.id === mov.pagoId)
+        : null;
+    
+      const proveedor = pagoVinculado?.proveedor;
+    
+      const nombreProveedor = String(
+        proveedor?.proveedorNombre ||
+        proveedor?.hotelNombre ||
+        ''
+      ).trim();
+    
+      // Priorizar el proveedor sobre el concepto del pago
+      const titulo = esPagoProveedor
+        ? nombreProveedor || mov.concepto || tipo
+        : mov.concepto || tipo;
+    
+      resumen.append(
+        nodo('strong', titulo),
+        ' · ',
+        importeConFlecha(
+          mov.monto,
+          mov.moneda,
+          sentidoMovimiento(mov)
+        )
+      );
+    
+      if (mov.tipo === 'cambio') {
+        resumen.append(
+          ' → ',
+          importeConFlecha(
+            mov.montoRecibido,
+            mov.monedaRecibida,
+            mov.archivado ? '' : 'ingreso'
+          )
+        );
+      }
+    
+      // Mostrar el asunto debajo del proveedor,
+      // incluso cuando el movimiento está cerrado.
+      if (
+        esPagoProveedor &&
+        nombreProveedor &&
+        mov.concepto &&
+        normal(mov.concepto) !== normal(nombreProveedor)
+      ) {
+        const asunto = nodo('small', mov.concepto);
+    
+        asunto.style.cssText =
+          'font-size:.85rem;font-weight:500;color:#506399;';
+    
+        resumen.append(asunto);
+      }
+    
+      resumen.append(
+        nodo(
+          'small',
+          tipo + ' · ' + fondo +
+          (mov.archivado ? ' · Archivado' : '') +
+          (
+            mov.tipo === 'pago_delegado' &&
+            pagoVinculado?.estado === 'cancelado'
+              ? ' · Pago eliminado'
+              : ''
+          )
+        )
+      );
+    
       const tarjeta = nodo('article');
-      detalle.append(resumen,tarjeta);
-      tarjeta.append(nodo('p',fechaVisible(mov.fecha)));
-      const inicio = mov.tipo === 'pago_ejecutado' ? iniciados.get(mov.pagoId) : null;
-      if (inicio) tarjeta.append(nodo('p','Iniciado el ' + fechaVisible(inicio.fecha) +
-        ' · ' + importeCaja(inicio.monto,inicio.moneda)));
-      if (mov.tipo === 'pago_ejecutado') {
-        const proveedor = caja.pagos.find(pago => pago.id === mov.pagoId)?.proveedor;
-        const nombre = proveedor?.proveedorNombre || proveedor?.hotelNombre;
-        if (nombre) tarjeta.append(nodo('p','Proveedor · ' + nombre));
+    
+      detalle.append(resumen, tarjeta);
+    
+      tarjeta.append(
+        nodo('p', fechaVisible(mov.fecha))
+      );
+    
+      if (mov.grupos?.length) {
+        tarjeta.append(
+          nodo(
+            'p',
+            'Grupos · ' +
+            mov.grupos.map(g => g.nombre).join(' / ')
+          )
+        );
       }
-      if (mov.tipo === 'cambio') tarjeta.append(nodo('p','Recibido en ' + nombreFondo(mov.fondoRecibido ?? mov.fondo) +
-        ' · ' + dinero(mov.montoRecibido,mov.monedaRecibida)));
-      if (mov.fondo) tarjeta.append(nodo('p',nombreFondo(mov.fondo)));
-      if (mov.entregadoPor) tarjeta.append(nodo('p','Entregado por ' + mov.entregadoPor.nombre));
-      if (mov.compraLocal) tarjeta.append(nodo('p','Compra local · ' + dinero(mov.compraLocal.monto,mov.compraLocal.moneda)));
-      if (mov.monedaProveedor && mov.monedaProveedor !== mov.moneda) {
-        tarjeta.append(nodo('p','Pagado al proveedor · ' + dinero(mov.montoProveedor,mov.monedaProveedor)));
+    
+      const inicio = mov.tipo === 'pago_ejecutado'
+        ? iniciados.get(mov.pagoId)
+        : null;
+    
+      if (inicio) {
+        tarjeta.append(
+          nodo(
+            'p',
+            'Iniciado el ' + fechaVisible(inicio.fecha) +
+            ' · ' + importeCaja(inicio.monto, inicio.moneda)
+          )
+        );
       }
-      for (const [visible,clase,titulo] of [
-        [mov.comprobante,'principal',mov.compraLocal ? 'Ver comprobante de compra' : mov.tipo === 'pago_ejecutado' ? 'Ver comprobante del proveedor' : 'Ver comprobante'],
-        [mov.comprobanteBancario,'bancario','Ver comprobante bancario']
-      ]) if (visible) tarjeta.append(botonComprobante(mov,clase,titulo));
-      if (mov.tipo === 'pago_ejecutado' && mov.emisorId === caja.id && !mov.archivado &&
-          mov.estadoAbonoVinculado !== 'ARCHIVADO') {
-        tarjeta.append(boton('Corregir desembolso de Caja',()=>{
-          const monto = input('number',String(mov.monto));
-          monto.required = true;
-          monto.min = monto.step = mov.moneda === 'CLP' ? '1' : '0.01';
-          const motivo = input();
-          motivo.required = true;
-          motivo.maxLength = 200;
-          guardarFormulario([campo('Desembolso de Caja en ' + mov.moneda,monto),campo('Motivo',motivo)],
-            'Guardar desembolso',async id => {
-              await api('generalCajaCorregir',{id,movimientoId:mov.id,version:mov.versionCorreccion || 0,
-                corregirDesembolso:true,monto:monto.value,motivo:motivo.value});
-            });
-          formulario.scrollIntoView({block:'nearest',behavior:'smooth'});
-        }));
+    
+      // Identificación del proveedor en el detalle
+      if (esPagoProveedor && nombreProveedor) {
+        const lineaProveedor = nodo('p');
+    
+        lineaProveedor.append(
+          nodo('strong', 'Proveedor: '),
+          nombreProveedor
+        );
+    
+        tarjeta.append(lineaProveedor);
       }
-      if (mov.archivado) tarjeta.append(nodo('p','Archivado · ' + (mov.motivoCorreccion || '')));
-      if (!soloPersonal && caja.general && mov.actor?.id === caja.id && !mov.archivado &&
-          ['abono','gasto','entrega','cambio'].includes(mov.tipo) && !mov.pagoId &&
-          !mov.abonoId && !mov.unidadesDevueltas && !mov.entregaId) {
-        for (const archivar of [false,true]) tarjeta.append(boton(archivar ? 'Archivar' : 'Editar',()=>{
-          const motivo = input();
-          motivo.required = true;
-          motivo.maxLength = 200;
-          const recibido = input('number',String(mov.montoRecibido ?? ''));
-          recibido.min = recibido.step = mov.monedaRecibida === 'CLP' ? '1' : '0.01';
-          recibido.required = mov.tipo === 'cambio';
-          const concepto = input('text',mov.concepto);
-          concepto.required = true;
-          const monto = input('number',String(mov.monto));
-          monto.min = monto.step = mov.moneda === 'CLP' ? '1' : '0.01';
-          monto.required = true;
-          guardarFormulario([
-            nodo('p',`${archivar ? 'Archivar' : 'Editar'} · ${mov.concepto} · ${dinero(mov.monto,mov.moneda)}`),
-            ...(!archivar ? [campo('Concepto',concepto),campo('Monto en ' + mov.moneda,monto)] : []),
-            ...(!archivar && mov.tipo === 'cambio' ? [campo('Monto recibido en ' + mov.monedaRecibida,recibido)] : []),
-            campo('Motivo',motivo)
-          ],archivar ? 'Confirmar archivo' : 'Guardar corrección',async id => {
-            await api('generalCajaCorregir',{id,movimientoId:mov.id,version:mov.versionCorreccion || 0,
-              archivar,motivo:motivo.value,montoRecibido:recibido.value,concepto:concepto.value,monto:monto.value});
-          });
-          formulario.scrollIntoView({block:'nearest',behavior:'smooth'});
-        }));
+    
+      if (mov.tipo === 'cambio') {
+        tarjeta.append(
+          nodo(
+            'p',
+            'Recibido en ' +
+            nombreFondo(mov.fondoRecibido ?? mov.fondo) +
+            ' · ' +
+            dinero(mov.montoRecibido, mov.monedaRecibida)
+          )
+        );
       }
-      if (!mov.archivado && ['entrega','pago_delegado'].includes(mov.tipo)) {
-        const pago = caja.pagos.find(x=>x.id === mov.pagoId);
-        const disponible = mov.unidades - (mov.unidadesDevueltas || 0) - (pago?.unidadesPagadas || 0);
-        if (disponible > 0 && (!pago || ['pagado','cancelado'].includes(pago.estado))) {
-          tarjeta.append(boton('Registrar devolución',()=>abrir('devolucion',mov)));
+    
+      if (mov.fondo) {
+        tarjeta.append(
+          nodo('p', nombreFondo(mov.fondo))
+        );
+      }
+    
+      if (mov.entregadoPor) {
+        tarjeta.append(
+          nodo('p', 'Entregado por ' + mov.entregadoPor.nombre)
+        );
+      }
+    
+      if (mov.compraLocal) {
+        tarjeta.append(
+          nodo(
+            'p',
+            'Compra local · ' +
+            dinero(
+              mov.compraLocal.monto,
+              mov.compraLocal.moneda
+            )
+          )
+        );
+      }
+    
+      if (
+        mov.monedaProveedor &&
+        mov.monedaProveedor !== mov.moneda
+      ) {
+        tarjeta.append(
+          nodo(
+            'p',
+            'Pagado al proveedor · ' +
+            dinero(mov.montoProveedor, mov.monedaProveedor)
+          )
+        );
+      }
+    
+      for (const [visible, clase, titulo] of [
+        [
+          mov.comprobante,
+          'principal',
+          mov.compraLocal
+            ? 'Ver comprobante de compra'
+            : mov.tipo === 'pago_ejecutado'
+              ? 'Ver comprobante del proveedor'
+              : 'Ver comprobante'
+        ],
+        [
+          mov.comprobanteBancario,
+          'bancario',
+          'Ver comprobante bancario'
+        ]
+      ]) {
+        if (visible) {
+          tarjeta.append(
+            botonComprobante(mov, clase, titulo)
+          );
         }
       }
+    
+      if (
+        mov.tipo === 'pago_ejecutado' &&
+        mov.emisorId === caja.id &&
+        !mov.archivado &&
+        mov.estadoAbonoVinculado !== 'ARCHIVADO'
+      ) {
+        tarjeta.append(
+          boton('Corregir desembolso de Caja', () => {
+            const monto = input('number', String(mov.monto));
+    
+            monto.required = true;
+            monto.min = monto.step =
+              mov.moneda === 'CLP' ? '1' : '0.01';
+    
+            const motivo = input();
+    
+            motivo.required = true;
+            motivo.maxLength = 200;
+    
+            guardarFormulario(
+              [
+                campo('Desembolso de Caja en ' + mov.moneda, monto),
+                campo('Motivo', motivo)
+              ],
+              'Guardar desembolso',
+              async id => {
+                await api('generalCajaCorregir', {
+                  id,
+                  movimientoId: mov.id,
+                  version: mov.versionCorreccion || 0,
+                  corregirDesembolso: true,
+                  monto: monto.value,
+                  motivo: motivo.value
+                });
+              }
+            );
+    
+            formulario.scrollIntoView({
+              block: 'nearest',
+              behavior: 'smooth'
+            });
+          })
+        );
+      }
+    
+      if (mov.archivado) {
+        tarjeta.append(
+          nodo(
+            'p',
+            'Archivado · ' + (mov.motivoCorreccion || '')
+          )
+        );
+      }
+    
+      if (
+        !soloPersonal &&
+        caja.general &&
+        mov.actor?.id === caja.id &&
+        !mov.archivado &&
+        ['abono', 'gasto', 'entrega', 'cambio'].includes(mov.tipo) &&
+        !mov.pagoId &&
+        !mov.abonoId &&
+        !mov.unidadesDevueltas &&
+        !mov.entregaId
+      ) {
+        for (const archivar of [false, true]) {
+          tarjeta.append(
+            boton(archivar ? 'Archivar' : 'Editar', () => {
+              const motivo = input();
+    
+              motivo.required = true;
+              motivo.maxLength = 200;
+    
+              const recibido = input(
+                'number',
+                String(mov.montoRecibido ?? '')
+              );
+    
+              recibido.min = recibido.step =
+                mov.monedaRecibida === 'CLP' ? '1' : '0.01';
+    
+              recibido.required = mov.tipo === 'cambio';
+    
+              const concepto = input('text', mov.concepto);
+              concepto.required = true;
+    
+              const monto = input('number', String(mov.monto));
+    
+              monto.min = monto.step =
+                mov.moneda === 'CLP' ? '1' : '0.01';
+    
+              monto.required = true;
+    
+              guardarFormulario(
+                [
+                  nodo(
+                    'p',
+                    `${archivar ? 'Archivar' : 'Editar'} · ${mov.concepto} · ${dinero(mov.monto, mov.moneda)}`
+                  ),
+    
+                  ...(!archivar
+                    ? [
+                        campo('Concepto', concepto),
+                        campo('Monto en ' + mov.moneda, monto)
+                      ]
+                    : []),
+    
+                  ...(!archivar && mov.tipo === 'cambio'
+                    ? [
+                        campo(
+                          'Monto recibido en ' + mov.monedaRecibida,
+                          recibido
+                        )
+                      ]
+                    : []),
+    
+                  campo('Motivo', motivo)
+                ],
+    
+                archivar
+                  ? 'Confirmar archivo'
+                  : 'Guardar corrección',
+    
+                async id => {
+                  await api('generalCajaCorregir', {
+                    id,
+                    movimientoId: mov.id,
+                    version: mov.versionCorreccion || 0,
+                    archivar,
+                    motivo: motivo.value,
+                    montoRecibido: recibido.value,
+                    concepto: concepto.value,
+                    monto: monto.value
+                  });
+                }
+              );
+    
+              formulario.scrollIntoView({
+                block: 'nearest',
+                behavior: 'smooth'
+              });
+            })
+          );
+        }
+      }
+    
+      if (
+        !mov.archivado &&
+        ['entrega', 'pago_delegado'].includes(mov.tipo)
+      ) {
+        const pago = caja.pagos.find(
+          x => x.id === mov.pagoId
+        );
+    
+        const disponible =
+          mov.unidades -
+          (mov.unidadesDevueltas || 0) -
+          (pago?.unidadesPagadas || 0);
+    
+        if (
+          disponible > 0 &&
+          (!pago || ['pagado', 'cancelado'].includes(pago.estado))
+        ) {
+          tarjeta.append(
+            boton(
+              'Registrar devolución',
+              () => abrir('devolucion', mov)
+            )
+          );
+        }
+      }
+    
       return detalle;
     }
 
