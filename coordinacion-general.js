@@ -1,3 +1,4 @@
+import { crearBotonSeguroMedico } from './seguro-medico-portal.js';
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 import { abrirManifiestoGeneral } from './coordinacion-general-manifiesto.js?v=1';
 import { mostrarCaja } from './coordinacion-general-caja.js?v=20261210-caja-monto';
@@ -79,7 +80,7 @@ async function api(action, data = {}) {
   }
 }
 
-async function apiPasajeros(accion, datos) {
+async function apiPasajeros(accion, datos, { pdf = false } = {}) {
   const vista = vistaCoordinadorId;
   const usuario = account;
   const token = await account.getIdToken();
@@ -92,6 +93,9 @@ async function apiPasajeros(accion, datos) {
       body: JSON.stringify({ accion, ...datos, ...(vista ? { vistaCoordinadorId: vista } : {}) })
     }
   );
+  if (pdf && respuesta.ok && respuesta.headers.get('Content-Type')?.startsWith('application/pdf')) {
+    return respuesta.blob();
+  }
   const resultado = await respuesta.json().catch(() => ({}));
   if (!respuesta.ok || !resultado.ok) {
     throw new Error(resultado.error || resultado.message || 'No se pudo consultar el grupo.');
@@ -533,7 +537,12 @@ async function cargarPasajeros() {
           exportar.disabled = false;
         }
       };
-      acciones.append(manifiesto, exportar, estadoExportacion);
+      const seguro = crearBotonSeguroMedico({
+        vigente,
+        consultar: (datos, opciones) =>
+          apiPasajeros('seguroMedicoCoordinacionGeneral', { destino, grupoId, ...datos }, opciones)
+      });
+      acciones.append(manifiesto, seguro, exportar, estadoExportacion);
       resultado.append(acciones);
     }
 
