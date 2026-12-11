@@ -612,9 +612,31 @@ function destination() {
   return access.destinos.find(item => item.id === $('destino').value);
 }
 
+function normalizarRolCoordinacion(perfil){
+  return String(perfil || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().trim().replace(/[\s_-]+/g, ' ');
+}
+
+function esPerfilCoordinacionGeneral(perfil){
+  return ['coordinador general', 'coordinacion general'].includes(normalizarRolCoordinacion(perfil));
+}
+
+function esPerfilAsistenteOMonitor(perfil){
+  return ['asistente general', 'asistente de coordinacion general',
+    'asistente coordinacion general', 'monitor'].includes(normalizarRolCoordinacion(perfil));
+}
+
+function perfilesCoordinacionActual(){
+  if (vistaCoordinadorId){
+    const opcion = Array.from(selectorStaff.options).find(item => item.value === vistaCoordinadorId);
+    return [opcion?.dataset.rol || access?.perfil];
+  }
+  return [access?.perfil, access?.rol];
+}
+
 function puedeLeerPulserasCoordinacion(){
-  return Boolean(account) && !vistaCoordinadorId &&
-    ['Coordinador general', 'Asistente de coordinación general'].includes(access?.perfil);
+  return Boolean(account && access) && perfilesCoordinacionActual().some(perfil =>
+    esPerfilCoordinacionGeneral(perfil) || esPerfilAsistenteOMonitor(perfil));
 }
 
 function esDestinoBariloche(destino){
@@ -639,6 +661,7 @@ function renderMenu() {
   // Los accesos adicionales conservan las condiciones del portal.
   disponibles.delete('turnosComida');
   disponibles.delete('leerPulseras');
+  if (perfilesCoordinacionActual().some(esPerfilAsistenteOMonitor)) disponibles.delete('caja');
   if (puedeAbrirTurnosComida(selected)) disponibles.add('turnosComida');
   if (puedeLeerPulserasCoordinacion()) disponibles.add('leerPulseras');
   if (disponibles.has('itinerario')) disponibles.add('vouchers');
@@ -698,8 +721,10 @@ async function openModule() {
   if (section === 'turnosComida') {
     const destino = destination();
     const usuario = account;
+    const vista = vistaCoordinadorId;
     const vigente = () => request === generation && usuario === account &&
-      destination()?.id === destino?.id && puedeAbrirTurnosComida(destino);
+      vista === vistaCoordinadorId && destination()?.id === destino?.id &&
+      puedeAbrirTurnosComida(destino);
     if (!vigente()) {
       $('resultado').textContent = 'Turnos de Comida está disponible para la coordinación de Bariloche.';
       return;
@@ -1227,6 +1252,7 @@ $('grupo').addEventListener('change', () => {
 
 async function abrirLectorCoordinacion() {
   const usuario = account;
+  const vista = vistaCoordinadorId;
   if (!puedeLeerPulserasCoordinacion()) return;
   const pagina = new URL('https://comunicaciones-raitrai.vercel.app/');
   const canal = crypto.randomUUID();
@@ -1240,6 +1266,11 @@ async function abrirLectorCoordinacion() {
   let acceso;
   function enviarAcceso() {
     if (!listo || !acceso || lector.closed) return;
+    if (usuario !== account || vista !== vistaCoordinadorId){
+      lector.close();
+      limpiar();
+      return;
+    }
     lector.postMessage({ tipo: 'raitrai-lector-acceso', canal, token: acceso }, pagina.origin);
     limpiar();
   }
@@ -1257,7 +1288,7 @@ async function abrirLectorCoordinacion() {
   window.addEventListener('message', recibir);
   try {
     const resultado = await apiPasajeros('iniciarLectorCoordinacion', {});
-    if (usuario !== account || vistaCoordinadorId) {
+    if (usuario !== account || vista !== vistaCoordinadorId) {
       lector.close();
       limpiar();
       return;
@@ -1454,7 +1485,9 @@ onAuthStateChanged(auth, async user => {
       puedeVerOperacionPropia = permisos.puedeVerOperacionPropia === true;
       selectorStaff.append(new Option(puedeVerOperacionPropia ? 'Mi operación' : 'Selecciona una persona', ''));
       for (const perfil of permisos.perfiles) {
-        selectorStaff.append(new Option(perfil.nombre + ' · ' + perfil.rol, perfil.id));
+        const opcion = new Option(perfil.nombre + ' · ' + perfil.rol, perfil.id);
+        opcion.dataset.rol = perfil.rol || '';
+        selectorStaff.append(opcion);
       }
       estadoStaff.textContent = permisos.perfiles.length ? '' : 'No hay perfiles operativos activos.';
       encabezadoStaff.hidden = false;
