@@ -21,6 +21,7 @@ const labels = {
   contador: 'Contador',
   hoteles: 'Hoteles',
   comidas: 'Dietas especiales',
+  turnosComida: 'Turnos de Comida',
   documentos: 'Documentos',
   vouchers: 'Vouchers',
   nfc: 'Pulseras NFC',
@@ -610,6 +611,12 @@ function destination() {
   return access.destinos.find(item => item.id === $('destino').value);
 }
 
+function puedeAbrirTurnosComida(destino){
+  return !vistaCoordinadorId &&
+    ['Coordinador general', 'Asistente de coordinación general'].includes(access?.perfil) &&
+    /\bbariloche\b/i.test(`${destino?.nombre || ''} ${destino?.id || ''}`);
+}
+
 function renderMenu() {
   nuevaVista();
   section = '';
@@ -620,10 +627,11 @@ function renderMenu() {
   if (!selected) return;
 
   const menu = [...new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id))];
+  if (puedeAbrirTurnosComida(selected) && !menu.includes('turnosComida')) menu.push('turnosComida');
   if (selected.modulos.includes('itinerario')) menu.push('vouchers');
   if (selected.modulos.includes('hoy') && !menu.includes('contador')) menu.push('contador');
   const orden = ['caja', 'itinerario', 'hoy', 'bitacora', 'vouchers', 'nomina',
-    'contador', 'encuestas', 'nfc', 'hoteles', 'comidas', 'documentos', 'renuncia'];
+    'contador', 'encuestas', 'nfc', 'hoteles', 'comidas', 'turnosComida', 'documentos', 'renuncia'];
   menu.sort((a, b) => (orden.includes(a) ? orden.indexOf(a) : orden.length) -
     (orden.includes(b) ? orden.indexOf(b) : orden.length));
   for (const id of menu) {
@@ -649,6 +657,23 @@ async function openModule() {
   $('grupo').hidden = $('label-grupo').hidden = true;
   $('grupo').replaceChildren();
   $('resultado').textContent = 'Cargando…';
+  if (section === 'turnosComida') {
+    const destino = destination();
+    const usuario = account;
+    const vigente = () => request === generation && usuario === account &&
+      destination()?.id === destino?.id && puedeAbrirTurnosComida(destino);
+    if (!vigente()) {
+      $('resultado').textContent = 'Turnos de Comida está disponible para la coordinación de Bariloche.';
+      return;
+    }
+    try {
+      const { mostrarTurnosComida } = await import('./coordinacion-general-turnos-comida.js?v=1');
+      if (vigente()) await mostrarTurnosComida({ api, destino: destino.id, panel: $('resultado'), vigente });
+    } catch (error) {
+      if (vigente()) $('resultado').textContent = error.message;
+    }
+    return;
+  }
   if (section === 'vouchers') {
     mostrarVouchers(request, destination().id);
     return;
