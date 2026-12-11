@@ -1,3 +1,4 @@
+import { crearBotonSeguroMedico } from './seguro-medico-portal.js';
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 const RESULTADOS_PORTAL_COORDINADORES = false;
 import { mostrarCaja } from './coordinacion-general-caja.js';
@@ -5459,7 +5460,7 @@ function buildSection(
   `;
 }
 
-async function consultarNominaPortal(accion, datos) {
+async function consultarNominaPortal(accion, datos, { pdf = false } = {}) {
   const usuario = auth.currentUser;
   if (!usuario) throw new Error('Inicia sesión para consultar la nómina.');
 
@@ -5476,6 +5477,9 @@ async function consultarNominaPortal(accion, datos) {
     }
   );
 
+  if (pdf && respuesta.ok && respuesta.headers.get('Content-Type')?.startsWith('application/pdf')) {
+    return respuesta.blob();
+  }
   const resultado = await respuesta.json().catch(() => ({}));
   if (!respuesta.ok || !resultado.ok) {
     throw new Error(resultado.error || resultado.message || 'No se pudo completar la consulta.');
@@ -6204,7 +6208,14 @@ async function renderNominaCoordinador(g, pane, refrescar = false) {
   estado.setAttribute('role', 'status');
   estado.textContent = 'Cargando nómina…';
 
-  encabezado.append(titulo, actualizar);
+  const usuario = auth.currentUser;
+  const seguro = crearBotonSeguroMedico({
+    vigente: () => bloque.isConnected && pane.firstElementChild === bloque && auth.currentUser === usuario,
+    consultar: (datos, opciones) =>
+      consultarNominaPortal('seguroMedicoPortalCoordinador', { grupoId: g.id, ...datos }, opciones)
+  });
+  seguro.className = 'btn sec';
+  encabezado.append(titulo, actualizar, seguro);
   bloque.append(encabezado, estado);
   pane.replaceChildren(bloque);
 
