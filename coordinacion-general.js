@@ -92,6 +92,7 @@ async function apiPasajeros(accion, datos, { pdf = false } = {}) {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      cache: 'no-store',
       body: JSON.stringify({ accion, ...datos, ...(vista ? { vistaCoordinadorId: vista } : {}) })
     }
   );
@@ -580,7 +581,7 @@ async function cargarPasajeros() {
           boton.setAttribute('aria-expanded', 'true');
           try {
             const datos = await apiPasajeros('fichaCoordinacionGeneral', {
-              destino, grupoId, inscripcionId: pasajero.inscripcionId
+              destino, grupoId, grupoVentasId: pasajero.grupoVentasId, inscripcionId: pasajero.inscripcionId
             });
             if (request === generation) ficha.innerHTML = buildPassengerHtml(datos.pasajero, datos.grupo);
           } catch (error) {
