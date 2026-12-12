@@ -5556,6 +5556,82 @@ function cargarDatosNomina(g, actualizar = false) {
 const datosNominaPorViaje = new WeakMap();
 const fichasPorNomina = new WeakMap();
 
+// El resumen comparte la misma nómina vigente que la pestaña Nómina.
+// Los datos del manifiesto solo completan campos faltantes; nunca agregan pasajeros.
+const resumenPaxPorNomina = new WeakMap();
+
+function clasificarTipoPaxNomina(valor) {
+  const tipo = norm(String(valor ?? ''));
+  if (/adult|profesor|docente|acompanante/.test(tipo) || tipo === 'a') return 'A';
+  if (/estudiante|alumn|escolar/.test(tipo) || tipo === 'e') return 'E';
+  return '';
+}
+
+function clasificarSexoPaxNomina(valor) {
+  const sexo = norm(String(valor ?? ''));
+  if (['f', 'femenino', 'femenina', 'mujer'].includes(sexo)) return 'F';
+  if (['m', 'masculino', 'masculina', 'hombre'].includes(sexo)) return 'M';
+  if (['o', 'otro', 'otra', 'nobinario', 'nobinaria', 'x'].includes(sexo)) return 'O';
+  return '';
+}
+
+function resumirPaxNomina(g, nomina) {
+  if (resumenPaxPorNomina.has(nomina)) return resumenPaxPorNomina.get(nomina);
+  const consulta = (async () => {
+    const pasajeros = nomina.pasajeros;
+    const tipo = p => clasificarTipoPaxNomina(p.tipo || p.tipoPasajero || p.ocupacion);
+    const sexo = p => clasificarSexoPaxNomina(p.sexo || p.genero);
+    const clave = p => norm(String(p.nombre || ''));
+    const extras = new Map();
+    const frecuencias = new Map();
+    for (const p of pasajeros) frecuencias.set(clave(p), (frecuencias.get(clave(p)) || 0) + 1);
+    if (pasajeros.some(p => !tipo(p) || !sexo(p))) {
+      try {
+        const { pasajeros: manifiesto } = await consultarNominaPortal(
+          'manifiestoPortalCoordinador', { grupoId: g.id }
+        );
+        if (Array.isArray(manifiesto)) {
+          for (const p of manifiesto) {
+            const k = clave(p);
+            if (!k) continue;
+            if (extras.has(k)) extras.set(k, null);
+            else extras.set(k, p);
+          }
+        }
+      } catch (error) {
+        console.warn('[PAX] No se pudo completar la distribución desde el manifiesto.', error);
+      }
+    }
+    const crear = () => ({ F: 0, M: 0, O: 0, sinSexo: 0, total: 0 });
+    const resumen = { total: pasajeros.length, E: crear(), A: crear(), sinTipo: 0 };
+    for (const p of pasajeros) {
+      const k = clave(p);
+      const extra = k && frecuencias.get(k) === 1 ? extras.get(k) : null;
+      const t = tipo(p) || (extra ? tipo(extra) : '');
+      const x = sexo(p) || (extra ? sexo(extra) : '');
+      if (!t) { resumen.sinTipo++; continue; }
+      resumen[t].total++;
+      resumen[t][x || 'sinSexo']++;
+    }
+    return resumen;
+  })();
+  resumenPaxPorNomina.set(nomina, consulta);
+  return consulta;
+}
+
+async function obtenerPaxNominaVigente(g) {
+  try {
+    return await resumirPaxNomina(g, await cargarDatosNomina(g));
+  } catch (error) {
+    console.warn('[PAX] No se pudo consultar la nómina vigente.', error);
+    return null;
+  }
+}
+
+function lineaDistribucionPax(datos) {
+  return `F: ${datos.F} · M: ${datos.M} · O: ${datos.O}${datos.sinSexo ? ` · SIN INFORMAR: ${datos.sinSexo}` : ''} (TOTAL ${datos.total})`;
+}
+
 function cargarFichasNomina(nomina) {
   if (fichasPorNomina.has(nomina)) return fichasPorNomina.get(nomina);
 
@@ -6185,7 +6261,7 @@ async function abrirManifiestoViaje(g) {
   }
 }
 
-async function renderNominaCoordinador(g, pane, refrescar = false) {
+async function renderNominaCoordinador(g, pane, refrescar = false, alActualizar = null) {
   if (!g || !pane) return;
 
   const bloque = document.createElement('div');
@@ -6202,7 +6278,7 @@ async function renderNominaCoordinador(g, pane, refrescar = false) {
   actualizar.className = 'btn sec';
   actualizar.textContent = 'Actualizar';
   actualizar.disabled = true;
-  actualizar.onclick = () => renderNominaCoordinador(g, pane, true);
+  actualizar.onclick = () => renderNominaCoordinador(g, pane, true, alActualizar);
 
   const estado = document.createElement('p');
   estado.className = 'muted';
@@ -6228,6 +6304,11 @@ async function renderNominaCoordinador(g, pane, refrescar = false) {
     estado.textContent = pasajeros.length
       ? `Integrantes · ${pasajeros.length}`
       : 'Sin integrantes disponibles.';
+
+    // Actualiza también el encabezado y Hoteles, sin modificar el historial.
+    if (typeof alActualizar === 'function') {
+      void alActualizar().catch(error => console.warn('[PAX] No se pudo refrescar el resumen.', error));
+    }
 
     void renderMetricasNomina(nomina, bloque, nombreOperativoGrupo(g));
 
@@ -6819,7 +6900,7 @@ async function renderOneGroup(
       <div class="lab">DESTINO</div><div>${(g.destino||'—').toUpperCase()}</div>
       <div class="lab">GRUPO</div><div>${(name||'').toUpperCase()}</div>
       <div class="lab">PAX TOTAL</div>
-      <div>${fmtPaxPlan(paxPlan, g)}${real ? ` <span class="muted">(A:${A_real} · E:${E_real})</span>` : ''}</div>
+      <div data-pax-nomina>${fmtPaxPlan(paxPlan, g)}${real ? ` <span class="muted">(A:${A_real} · E:${E_real})</span>` : ''} <span class="muted">· CONSULTANDO NÓMINA…</span></div>
       <div class="lab">PROGRAMA</div><div>${(g.programa||'—').toUpperCase()}</div>
       <div class="lab">FECHAS</div><div>${rango}</div>
     </div>
@@ -6868,6 +6949,13 @@ async function renderOneGroup(
     </div>
   `;
   cont.appendChild(header);
+  const actualizarEncabezadoPax = resumen => {
+    const elemento = header.querySelector('[data-pax-nomina]');
+    if (!elemento || !header.isConnected) return;
+    elemento.innerHTML = resumen
+      ? `<strong>${resumen.total}</strong> <span class="muted">(A:${resumen.A.total} · E:${resumen.E.total}${resumen.sinTipo ? ` · SIN CLASIFICAR:${resumen.sinTipo}` : ''})</span>`
+      : `${fmtPaxPlan(paxPlan, g)}${real ? ` <span class="muted">(A:${A_real} · E:${E_real})</span>` : ''} <span class="muted">· NÓMINA NO DISPONIBLE</span>`;
+  };
    
   // Handlers (únicos)
   const btnIV = header.querySelector('#btnInicioViaje');
@@ -7149,7 +7237,10 @@ async function renderOneGroup(
   
         await renderNominaCoordinador(
           g,
-          paneNomina, true
+          paneNomina, true, async () => {
+            const r = await renderResumen(g, paneResumen, actualizarEncabezadoPax);
+            setTabLabel(btnResumen, 'RESUMEN', r);
+          }
         );
       }
   
@@ -7195,7 +7286,7 @@ async function renderOneGroup(
   const resumenHits =
     await renderResumen(
       g,
-      paneResumen
+      paneResumen, actualizarEncabezadoPax
     );
   
   const itinHits =
@@ -7244,7 +7335,7 @@ async function renderOneGroup(
     state.groupQ=input.value||'';
     const active = state.lastTab || 'resumen';
    
-    const r = await renderResumen(g, paneResumen);
+    const r = await renderResumen(g, paneResumen, actualizarEncabezadoPax);
     const i = renderItinerario(g, paneItin, localStorage.getItem('rt_last_date_'+g.id) || preferDate);
     const f = await renderFinanzas(g, paneFin);
    
@@ -8148,7 +8239,7 @@ async function renderInformacionAdicional(
 }
 
 /* ====== RESUMEN (HOTEL + VUELOS) ====== */
-async function renderResumen(g, pane){
+async function renderResumen(g, pane, actualizarEncabezadoPax = null){
   pane.innerHTML='<div class="muted">CARGANDO…</div>';
   const wrap=document.createElement('div'); wrap.style.cssText='display:grid;gap:.8rem'; pane.innerHTML='';
   const qRaw = (state.groupQ||'').trim();
@@ -8210,7 +8301,16 @@ async function renderResumen(g, pane){
 
   // ===== HOTELES (múltiples) =====
   try{
-    const hoteles = await loadHotelesInfo(g);
+    const [hoteles, paxNomina] = await Promise.all([
+      loadHotelesInfo(g).catch(error => {
+        console.warn('[HOTELES] No se pudo cargar la asignación.', error);
+        return null;
+      }),
+      obtenerPaxNominaVigente(g)
+    ]);
+    if (!wrap.isConnected || wrap.parentElement !== pane) return 0;
+    if (typeof actualizarEncabezadoPax === 'function') actualizarEncabezadoPax(paxNomina);
+    if (!hoteles) throw new Error('No se pudieron cargar las asignaciones hoteleras.');
     D_HOTEL('RENDERRESUMEN -> HOTELES[]', hoteles);
 
     if (!hoteles.length){
@@ -8230,10 +8330,18 @@ async function renderResumen(g, pane){
         const coISO     = toISO(h.checkOut);
         const noches    = (h.noches !== '' && h.noches != null) ? Number(h.noches) : '';
 
-        const est = h.estudiantes || {F:0,M:0,O:0};
-        const estTot = Number(h.estudiantesTotal ?? (est.F+est.M+est.O));
-        const adu = h.adultos || {F:0,M:0,O:0};
-        const aduTot = Number(h.adultosTotal ?? (adu.F+adu.M+adu.O));
+        const estReserva = h.estudiantes || {};
+        const aduReserva = h.adultos || {};
+        const sumaSexo = x => Number(x.F || 0) + Number(x.M || 0) + Number(x.O || 0);
+        const estReservaTot = Number(h.estudiantesTotal ?? sumaSexo(estReserva));
+        const aduReservaTot = Number(h.adultosTotal ?? sumaSexo(aduReserva));
+        const est = paxNomina ? paxNomina.E : estReserva;
+        const adu = paxNomina ? paxNomina.A : aduReserva;
+        const estTot = paxNomina ? est.total : estReservaTot;
+        const aduTot = paxNomina ? adu.total : aduReservaTot;
+        const diferenciaReserva = paxNomina && (
+          estReservaTot !== estTot || aduReservaTot !== aduTot || paxNomina.sinTipo
+        );
 
         const hab = h.habitaciones || {};
         const habLine = (hab.singles!=null || hab.dobles!=null || hab.triples!=null || hab.cuadruples!=null)
@@ -8267,7 +8375,15 @@ async function renderResumen(g, pane){
             <div class="meta"><strong>CHECK-IN/OUT:</strong> ${dmy(ciISO)} — ${dmy(coISO)}${(noches!==''?`</div>
             <div class="meta"><strong>NOCHES:</strong> ${noches}`:'')}</div>
             ${status ? `<div class="meta"><strong>ESTADO:</strong> ${status}</div>` : ''}
-            <div class="meta"><strong>ESTUDIANTES:</strong> F: ${est.F||0} · M: ${est.M||0} · O: ${est.O||0} (TOTAL ${estTot||0}) · <strong>ADULTOS:</strong> F: ${adu.F||0} · M: ${adu.M||0} · O: ${adu.O||0} (TOTAL ${aduTot||0})</div>
+            ${paxNomina ? `
+              <div class="meta"><strong>PAX NÓMINA DEL GRUPO:</strong> ${paxNomina.total}</div>
+              <div class="meta"><strong>ESTUDIANTES:</strong> ${lineaDistribucionPax(est)} · <strong>ADULTOS:</strong> ${lineaDistribucionPax(adu)}</div>
+              ${paxNomina.sinTipo ? `<div class="meta muted">SIN CLASIFICAR: ${paxNomina.sinTipo}</div>` : ''}
+              ${diferenciaReserva ? `<div class="meta" style="color:#92400e"><strong>RESERVA HOTELERA:</strong> ${estReservaTot} estudiantes · ${aduReservaTot} adultos (TOTAL ${estReservaTot + aduReservaTot}). Difiere de la nómina del grupo; verificar con Operaciones.</div>` : ''}
+            ` : `
+              <div class="meta"><strong>ESTUDIANTES:</strong> F: ${est.F||0} · M: ${est.M||0} · O: ${est.O||0} (TOTAL ${estTot||0}) · <strong>ADULTOS:</strong> F: ${adu.F||0} · M: ${adu.M||0} · O: ${adu.O||0} (TOTAL ${aduTot||0})</div>
+              <div class="meta muted">NÓMINA NO DISPONIBLE · DATOS DE LA RESERVA HOTELERA.</div>
+            `}
             ${habLine ? `<div class="meta">${habLine}</div>` : ''}
             ${h.coordinadores!=null ? `<div class="meta"><strong>COORDINADORES:</strong> ${String(h.coordinadores).toUpperCase()}</div>` : ''}
             ${h.conductores!=null ? `<div class="meta"><strong>CONDUCTORES:</strong> ${String(h.conductores).toUpperCase()}</div>` : ''}
