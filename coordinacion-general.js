@@ -1,7 +1,7 @@
 import { crearBotonSeguroMedico } from './seguro-medico-portal.js';
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 import { abrirManifiestoGeneral } from './coordinacion-general-manifiesto.js?v=1';
-import { mostrarCaja } from './coordinacion-general-caja.js?v=20261212-caja-global';
+import { mostrarCaja } from './coordinacion-general-caja.js?v=20261210-caja-monto';
 import { auth, db } from './firebase-init-portal.js';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-auth.js';
 
@@ -15,7 +15,7 @@ const API = 'https://southamerica-west1-sist-op-rt.cloudfunctions.net/controlCoo
 const $ = id => document.getElementById(id);
 const labels = {
   itinerario: 'Itinerario',
-  hoy: 'Agenda de hoy',
+  hoy: 'Agenda por fecha',
   bitacora: 'Bitácora',
   nomina: 'Nómina y Manifiesto',
   contador: 'Contador',
@@ -24,8 +24,7 @@ const labels = {
   turnosComida: 'Turnos de Comida',
   documentos: 'Documentos',
   vouchers: 'Vouchers',
-  nfc: 'Grabar pulseras',
-  leerPulseras: 'Leer pulseras',
+  nfc: 'Pulseras NFC',
   renuncia: 'Renuncia a actividad',
   encuestas: 'Resultados de encuestas',
   caja: 'Caja'
@@ -92,7 +91,6 @@ async function apiPasajeros(accion, datos, { pdf = false } = {}) {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-      cache: 'no-store',
       body: JSON.stringify({ accion, ...datos, ...(vista ? { vistaCoordinadorId: vista } : {}) })
     }
   );
@@ -581,7 +579,7 @@ async function cargarPasajeros() {
           boton.setAttribute('aria-expanded', 'true');
           try {
             const datos = await apiPasajeros('fichaCoordinacionGeneral', {
-              destino, grupoId, grupoVentasId: pasajero.grupoVentasId, inscripcionId: pasajero.inscripcionId
+              destino, grupoId, inscripcionId: pasajero.inscripcionId
             });
             if (request === generation) ficha.innerHTML = buildPassengerHtml(datos.pasajero, datos.grupo);
           } catch (error) {
@@ -613,39 +611,10 @@ function destination() {
   return access.destinos.find(item => item.id === $('destino').value);
 }
 
-function normalizarRolCoordinacion(perfil){
-  return String(perfil || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().trim().replace(/[\s_-]+/g, ' ');
-}
-
-function esPerfilCoordinacionGeneral(perfil){
-  return ['coordinador general', 'coordinacion general'].includes(normalizarRolCoordinacion(perfil));
-}
-
-function esPerfilAsistenteOMonitor(perfil){
-  return ['asistente general', 'asistente de coordinacion general',
-    'asistente coordinacion general', 'monitor'].includes(normalizarRolCoordinacion(perfil));
-}
-
-function perfilesCoordinacionActual(){
-  if (vistaCoordinadorId){
-    const opcion = Array.from(selectorStaff.options).find(item => item.value === vistaCoordinadorId);
-    return [opcion?.dataset.rol || access?.perfil];
-  }
-  return [access?.perfil, access?.rol];
-}
-
-function puedeLeerPulserasCoordinacion(){
-  return Boolean(account && access) && perfilesCoordinacionActual().some(perfil =>
-    esPerfilCoordinacionGeneral(perfil) || esPerfilAsistenteOMonitor(perfil));
-}
-
-function esDestinoBariloche(destino){
-  return /\bbariloche\b/i.test(`${destino?.nombre || ''} ${destino?.id || ''}`);
-}
-
 function puedeAbrirTurnosComida(destino){
-  return puedeLeerPulserasCoordinacion() && esDestinoBariloche(destino);
+  return !vistaCoordinadorId &&
+    ['Coordinador general', 'Asistente de coordinación general'].includes(access?.perfil) &&
+    /\bbariloche\b/i.test(`${destino?.nombre || ''} ${destino?.id || ''}`);
 }
 
 function renderMenu() {
@@ -653,64 +622,33 @@ function renderMenu() {
   section = '';
   $('contenido').hidden = true;
   $('resultado').replaceChildren();
-  const contenedor = $('menu');
-  contenedor.replaceChildren();
+  $('menu').replaceChildren();
   const selected = destination();
   if (!selected) return;
 
-  const disponibles = new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id));
-  // Los accesos adicionales conservan las condiciones del portal.
-  disponibles.delete('turnosComida');
-  disponibles.delete('leerPulseras');
-  if (perfilesCoordinacionActual().some(esPerfilAsistenteOMonitor)) disponibles.delete('caja');
-  if (puedeAbrirTurnosComida(selected)) disponibles.add('turnosComida');
-  if (puedeLeerPulserasCoordinacion()) disponibles.add('leerPulseras');
-  if (disponibles.has('itinerario')) disponibles.add('vouchers');
-  if (disponibles.has('hoy')) disponibles.add('contador');
-
-  const bariloche = esDestinoBariloche(selected);
-  const filas = [
-    ['caja'],
-    ['hoy', 'itinerario'],
-    [bariloche ? 'turnosComida' : 'hoteles', 'comidas'],
-    ['nfc', 'leerPulseras'],
-    ['contador', 'vouchers'],
-    bariloche ? ['nomina', 'hoteles'] : ['nomina'],
-    ['bitacora', 'renuncia'],
-    ['documentos', 'encuestas']
-  ];
-  const ordenados = new Set(filas.flat());
-  for (const id of disponibles) {
-    if (!ordenados.has(id)) filas.push([id]);
-  }
-
-  contenedor.style.display = 'grid';
-  contenedor.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
-  for (const fila of filas) {
-    const visible = fila.filter(id => disponibles.has(id));
-    for (const id of visible) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = labels[id] || id;
-      button.style.whiteSpace = 'normal';
-      if (visible.length === 1) button.style.gridColumn = '1 / -1';
-      if (id === 'caja') button.classList.add('cg-modulo-caja');
-
-      if (id === 'leerPulseras') {
-        button.addEventListener('click', abrirLectorCoordinacion);
-      } else {
-        button.addEventListener('click', () => {
-          for (const item of contenedor.children) item.removeAttribute('aria-current');
-          button.setAttribute('aria-current', 'true');
-          section = id;
-          $('titulo').textContent = labels[id] || id;
-          $('contenido').hidden = false;
-          $('titulo').focus();
-          void openModule();
-        });
-      }
-      contenedor.append(button);
-    }
+  const menu = [...new Set(selected.modulos.map(id => id === 'fichas' ? 'nomina' : id))];
+  if (puedeAbrirTurnosComida(selected) && !menu.includes('turnosComida')) menu.push('turnosComida');
+  if (selected.modulos.includes('itinerario')) menu.push('vouchers');
+  if (selected.modulos.includes('hoy') && !menu.includes('contador')) menu.push('contador');
+  const orden = ['caja', 'itinerario', 'hoy', 'bitacora', 'vouchers', 'nomina',
+    'contador', 'encuestas', 'nfc', 'hoteles', 'comidas', 'turnosComida', 'documentos', 'renuncia'];
+  menu.sort((a, b) => (orden.includes(a) ? orden.indexOf(a) : orden.length) -
+    (orden.includes(b) ? orden.indexOf(b) : orden.length));
+  for (const id of menu) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = labels[id] || id;
+    if (id === 'caja') button.classList.add('cg-modulo-caja');
+    button.addEventListener('click', () => {
+      for (const item of $('menu').children) item.removeAttribute('aria-current');
+      button.setAttribute('aria-current', 'true');
+      section = id;
+      $('titulo').textContent = labels[id] || id;
+      $('contenido').hidden = false;
+      $('titulo').focus();
+      void openModule();
+    });
+    $('menu').append(button);
   }
 }
 
@@ -722,10 +660,8 @@ async function openModule() {
   if (section === 'turnosComida') {
     const destino = destination();
     const usuario = account;
-    const vista = vistaCoordinadorId;
     const vigente = () => request === generation && usuario === account &&
-      vista === vistaCoordinadorId && destination()?.id === destino?.id &&
-      puedeAbrirTurnosComida(destino);
+      destination()?.id === destino?.id && puedeAbrirTurnosComida(destino);
     if (!vigente()) {
       $('resultado').textContent = 'Turnos de Comida está disponible para la coordinación de Bariloche.';
       return;
@@ -1251,10 +1187,16 @@ $('grupo').addEventListener('change', () => {
   else if (section === 'nomina' || section === 'fichas') void cargarPasajeros();
 });
 
+const botonLectorCoordinacion = document.createElement('button');
+botonLectorCoordinacion.type = 'button';
+botonLectorCoordinacion.textContent = 'Leer pulseras NFC';
+botonLectorCoordinacion.hidden = true;
+$('sesion-acciones').prepend(botonLectorCoordinacion);
+botonLectorCoordinacion.addEventListener('click', abrirLectorCoordinacion);
+
 async function abrirLectorCoordinacion() {
   const usuario = account;
-  const vista = vistaCoordinadorId;
-  if (!puedeLeerPulserasCoordinacion()) return;
+  if (!usuario || vistaCoordinadorId) return;
   const pagina = new URL('https://comunicaciones-raitrai.vercel.app/');
   const canal = crypto.randomUUID();
   pagina.searchParams.set('coordinacion', canal);
@@ -1267,11 +1209,6 @@ async function abrirLectorCoordinacion() {
   let acceso;
   function enviarAcceso() {
     if (!listo || !acceso || lector.closed) return;
-    if (usuario !== account || vista !== vistaCoordinadorId){
-      lector.close();
-      limpiar();
-      return;
-    }
     lector.postMessage({ tipo: 'raitrai-lector-acceso', canal, token: acceso }, pagina.origin);
     limpiar();
   }
@@ -1289,7 +1226,7 @@ async function abrirLectorCoordinacion() {
   window.addEventListener('message', recibir);
   try {
     const resultado = await apiPasajeros('iniciarLectorCoordinacion', {});
-    if (usuario !== account || vista !== vistaCoordinadorId) {
+    if (usuario !== account || vistaCoordinadorId) {
       lector.close();
       limpiar();
       return;
@@ -1416,6 +1353,7 @@ selectorStaff.addEventListener('change', async () => {
 async function cargarVistaGeneral() {
   const request = nuevaVista();
   $('portal').hidden = true;
+  botonLectorCoordinacion.hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
@@ -1434,6 +1372,8 @@ async function cargarVistaGeneral() {
     const permisos = await api('generalAcceso');
     if (request !== generation) return;
     access = permisos;
+    botonLectorCoordinacion.hidden = Boolean(vistaCoordinadorId) ||
+      !['Coordinador general', 'Asistente de coordinación general'].includes(permisos.perfil);
     const { destinos } = access;
     $('perfil').textContent = vistaCoordinadorId
       ? 'Viendo el portal de ' + access.nombreVista + ' · ' + access.perfil
@@ -1458,6 +1398,7 @@ async function cargarVistaGeneral() {
 onAuthStateChanged(auth, async user => {
   const request = nuevaVista();
   $('portal').hidden = true;
+  botonLectorCoordinacion.hidden = true;
   $('resultado').replaceChildren();
   $('perfil').textContent = '';
   if (panelPerfil.open) panelPerfil.close();
@@ -1486,9 +1427,7 @@ onAuthStateChanged(auth, async user => {
       puedeVerOperacionPropia = permisos.puedeVerOperacionPropia === true;
       selectorStaff.append(new Option(puedeVerOperacionPropia ? 'Mi operación' : 'Selecciona una persona', ''));
       for (const perfil of permisos.perfiles) {
-        const opcion = new Option(perfil.nombre + ' · ' + perfil.rol, perfil.id);
-        opcion.dataset.rol = perfil.rol || '';
-        selectorStaff.append(opcion);
+        selectorStaff.append(new Option(perfil.nombre + ' · ' + perfil.rol, perfil.id));
       }
       estadoStaff.textContent = permisos.perfiles.length ? '' : 'No hay perfiles operativos activos.';
       encabezadoStaff.hidden = false;
