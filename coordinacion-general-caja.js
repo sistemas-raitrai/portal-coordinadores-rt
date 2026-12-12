@@ -85,18 +85,19 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const caja = await api('generalCaja',{destino});
     if (!vigente()) return;
     const mostrarSaldos = saldos => Object.entries(saldos || {})
-      .map(([moneda,monto]) => importeCaja(monto,moneda)).join('\n') || 'Sin saldo registrado.';
+      .map(([moneda,monto]) => importeCaja(monto,moneda)).join('\n') || 'Sin dinero registrado.';
     const saldoAnterior = Object.values(caja.saldoAnterior || {}).some(monto => monto > 0);
     const saldos = nodo('div');
     saldos.className = 'cg-caja-saldos';
     const saldoGlobal = nodo('article');
-    saldoGlobal.append(nodo('h3','Saldo disponible global'), nodo('p',mostrarSaldos(caja.saldos)));
-    if (!soloPersonal && caja.general) saldos.append(saldoGlobal);
+    saldoGlobal.className = 'cg-caja-disponible';
+    saldoGlobal.append(nodo('h3','Dinero disponible'), nodo('p',mostrarSaldos(caja.saldos)));
     const filtrarFondos = !soloPersonal && caja.general && Boolean(caja.saldosPorFondo);
+    if (filtrarFondos) saldos.append(saldoGlobal);
     const tarjetas = filtrarFondos
       ? [...FONDOS.map(([id,titulo]) => [id, titulo,
           caja.saldosPorFondo[id]]), ...(saldoAnterior ? [['anterior','Saldo anterior',caja.saldoAnterior]] : [])]
-      : [['','Saldo disponible',caja.saldos]];
+      : [['','Dinero disponible',caja.saldos]];
     const claveVista = 'raitrai-caja-fondos:' + (caja.id || '');
     let seleccion = fondosVisibles;
     if (seleccion == null && filtrarFondos) {
@@ -105,6 +106,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const visibles = new Set(Array.isArray(seleccion) ? seleccion : tarjetas.map(([id]) => id));
     const coincideFondo = fondo => !filtrarFondos || visibles.has(String(fondo || '').split(':')[0] || 'anterior');
 
+    const fondosCaja = nodo('div');
+    fondosCaja.className = 'cg-caja-fondos';
     for (const [id,titulo,valores] of tarjetas) {
       const tarjeta = nodo('article');
       const encabezado = nodo('div');
@@ -130,8 +133,9 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         encabezado.append(interruptor);
       }
       tarjeta.append(encabezado,nodo('p',mostrarSaldos(valores)));
-      saldos.append(tarjeta);
+      fondosCaja.append(tarjeta);
     }
+    saldos.append(fondosCaja);
     const recibidoCaja = nodo('details');
     recibidoCaja.className = 'cg-caja-recibido';
     const acciones = nodo('div');
@@ -168,12 +172,47 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       .cg-caja-dia .cg-caja-mov {margin:6px 10px 10px;background:#fff;border:1px solid #ddd8e8;border-radius:10px}
       .cg-caja-mov article,.cg-caja-recibido article {margin:8px 10px}
       .cg-caja-pendientes article {padding:12px}
-      .cg-caja-filtros {display:grid;gap:.65rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));margin:12px 0}
-      .cg-caja-filtros label {min-width:0}
-      .cg-caja-filtros select,.cg-caja-filtros input {box-sizing:border-box;max-width:100%}
-      .cg-caja-resumen-destino {display:grid;gap:.5rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));margin:12px 0}
-      .cg-caja-resumen-destino article {padding:12px;border:1px solid #ddd8e8;border-radius:12px}
-      .cg-caja-resumen-destino small {display:block}
+      .cg-caja-vista {display:grid;gap:.65rem;min-width:0}
+      .cg-caja-vista h3,.cg-caja-vista p {margin:.2rem 0}
+      .cg-caja-vista button,.cg-caja-vista input,.cg-caja-vista select {box-sizing:border-box;min-width:0;max-width:100%}
+      .cg-caja-vista .cg-caja-saldos {display:grid;grid-template-columns:minmax(0,1fr);gap:.5rem;margin:0}
+      .cg-caja-vista .cg-caja-saldos article {margin:0;padding:.65rem .8rem;border-radius:10px;border:1px solid #ddd8e8}
+      .cg-caja-vista .cg-caja-disponible {background:#25264a;color:#fff;border:0}
+      .cg-caja-disponible h3 {font-size:.85rem;font-weight:600}
+      .cg-caja-disponible p {font-size:1.02rem;font-weight:700}
+      .cg-caja-fondos {display:grid;gap:.3rem;min-width:0}
+      .cg-caja-fondos article {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem .65rem;align-items:center}
+      .cg-caja-fondos article .cg-caja-saldo-cabecera {display:contents}
+      .cg-caja-fondos h3 {grid-column:1;font-size:.88rem;line-height:1.25}
+      .cg-caja-fondos p {grid-column:1;grid-row:2;font-size:.93rem;font-weight:650;overflow-wrap:anywhere}
+      .cg-caja-fondos .cg-caja-interruptor {grid-column:2;grid-row:1 / span 2;min-height:44px}
+      .cg-caja-vista .cg-caja-acciones {display:grid;gap:.45rem}
+      .cg-caja-vista .cg-caja-secundarias {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}
+      .cg-caja-vista .cg-caja-acciones button {width:100%;min-height:44px;font-size:.85rem;line-height:1.25;padding:.55rem .35rem;white-space:normal;text-align:center}
+      .cg-caja-mov-cabecera {display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+      .cg-caja-mov-cabecera h3 {font-size:1.05rem}
+      .cg-caja-destino-activo {color:#25264a;background:#e7e8ef;border-radius:999px;padding:.25rem .6rem;font-size:.76rem;overflow-wrap:anywhere}
+      .cg-caja-tipos {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}
+      .cg-caja-vista .cg-caja-tipo {display:flex;justify-content:space-between;align-items:center;gap:.25rem;min-height:44px;border:1px solid #ddd8e8;border-radius:10px;padding:.45rem .55rem;background:#fff;font-size:.84rem;white-space:normal}
+      .cg-caja-tipo.ingreso {color:#17643b}
+      .cg-caja-tipo.egreso {color:#a32232}
+      .cg-caja-tipo-estado {padding:.25rem .45rem;border-radius:999px;background:#e7e8ef;color:#505664;font-size:.7rem;font-weight:700}
+      .cg-caja-tipo.ingreso[aria-checked="true"] .cg-caja-tipo-estado {background:#17643b;color:white}
+      .cg-caja-tipo.egreso[aria-checked="true"] .cg-caja-tipo-estado {background:#a32232;color:white}
+      .cg-caja-filtros-plegados,.cg-caja-vista .cg-caja-pendientes {border:1px solid #ddd8e8;border-radius:10px;background:#f5f6fb}
+      .cg-caja-filtros-plegados summary,.cg-caja-pendientes summary {padding:.65rem .8rem;cursor:pointer;font-size:.88rem;font-weight:600}
+      .cg-caja-filtros {display:grid;grid-template-columns:minmax(0,1fr);gap:.55rem;padding:.75rem;min-width:0}
+      .cg-caja-filtros label {min-width:0;font-size:.85rem}
+      .cg-caja-vista .cg-caja-filtros select,.cg-caja-vista .cg-caja-filtros input {box-sizing:border-box;width:100%;max-width:100%;min-height:44px;font-size:1rem;font-weight:400}
+      .cg-caja-vista .cg-caja-dia,.cg-caja-vista .cg-caja-recibido {margin:0 0 .45rem;border-radius:10px}
+      .cg-caja-vista .cg-caja-dia summary,.cg-caja-vista .cg-caja-recibido summary {padding:.65rem .8rem;font-size:.88rem}
+      .cg-caja-vista .cg-caja-dia summary small {font-size:.8rem;line-height:1.3}
+      .cg-caja-recibido-total {display:block;padding:.35rem .75rem}
+      .cg-caja-vista [hidden] {display:none!important}
+      .cg-caja-vista [role=status]:empty {display:none}
+      .cg-caja-vista .cg-caja-pendientes article {margin:.5rem;padding:.75rem}
+      .cg-caja-vista form {min-width:0}
+      .cg-caja-vista form label {min-width:0;overflow-wrap:anywhere}
       .cg-caja-secundarias .cg-caja-gasto {background:#506399;color:#fff}
       .cg-caja-secundarias .cg-caja-pago {background:#efbc00;color:#25264a}
       .cg-caja-secundarias .cg-caja-entrega {background:#e3eafa;color:#25264a}
@@ -184,14 +223,49 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       .cg-caja-secundarias .cg-caja-entrega:hover {background:#e3eafa}
       .cg-caja-secundarias .cg-caja-cambio:hover {background:#ffe8b8}
     `;
-    const pendientes = nodo('div');
+    const pendientes = nodo('details');
     pendientes.className = 'cg-caja-pendientes';
     pendientes.hidden = true;
-    pendientes.append(nodo('h3','Pendientes'));
+    pendientes.append(nodo('summary','Pendientes'));
     const filtros = nodo('div');
     filtros.className = 'cg-caja-filtros';
-    const resumenDestino = nodo('div');
-    resumenDestino.className = 'cg-caja-resumen-destino';
+    const filtrosPlegados = nodo('details');
+    filtrosPlegados.className = 'cg-caja-filtros-plegados';
+    filtrosPlegados.open = Boolean(filtrosCaja?.abierto);
+    const tituloFiltros = nodo('summary','Filtros');
+    filtrosPlegados.append(tituloFiltros,filtros);
+    const cabeceraMovimientos = nodo('div');
+    cabeceraMovimientos.className = 'cg-caja-mov-cabecera';
+    const destinoActual = nodo('span');
+    destinoActual.className = 'cg-caja-destino-activo';
+    const tiposMovimiento = nodo('div');
+    tiposMovimiento.className = 'cg-caja-tipos';
+    let verIngresos = filtrosCaja?.ingresos ?? true;
+    let verEgresos = filtrosCaja?.egresos ?? true;
+    const crearInterruptor = (titulo, clase, activo, invertir) => {
+      const botonTipo = boton('', () => {
+        invertir();
+        actualizar();
+        pintarVista();
+      });
+      botonTipo.className = 'cg-caja-tipo ' + clase;
+      botonTipo.setAttribute('role','switch');
+      botonTipo.setAttribute('aria-label','Ver ' + titulo.toLowerCase());
+      const etiqueta = nodo('span',titulo);
+      const indicador = nodo('span');
+      indicador.className = 'cg-caja-tipo-estado';
+      botonTipo.append(etiqueta,indicador);
+      function actualizar(){
+        botonTipo.setAttribute('aria-checked',String(activo()));
+        indicador.textContent = activo() ? 'ON' : 'OFF';
+      }
+      actualizar();
+      return { botonTipo, actualizar };
+    };
+    const ingresos = crearInterruptor('Ingresos','ingreso',() => verIngresos,() => { verIngresos = !verIngresos; });
+    const egresos = crearInterruptor('Egresos','egreso',() => verEgresos,() => { verEgresos = !verEgresos; });
+    tiposMovimiento.append(ingresos.botonTipo,egresos.botonTipo);
+    cabeceraMovimientos.append(nodo('h3','Movimientos'),destinoActual);
     const destinosHistoricos = [...new Set([destino,
       ...caja.movimientos.map(mov => mov.destino),
       ...caja.pagos.map(pago => pago.destino),
@@ -201,19 +275,17 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       ['todos','Todos los destinos'], ...destinosHistoricos.map(d => [d,d]),
       ['sin-destino','Sin destino asignado']
     ]);
-    const filtroTipo = select([['todos','Todos los movimientos'],['ingreso','Ingresos'],
-      ['egreso','Egresos'],['cambio','Cambios de moneda']]);
     const filtroMoneda = select([['todos','Todas las monedas'], ...MONEDAS.map(m => [m,m])]);
     const filtroDesde = input('date');
     const filtroHasta = input('date');
     filtroDestino.value = filtrosCaja?.destino ?? (destino && !soloPersonal ? destino : 'todos');
     if (!filtroDestino.value) filtroDestino.value = 'todos';
-    filtroTipo.value = filtrosCaja?.tipo ?? 'todos';
     filtroMoneda.value = filtrosCaja?.moneda ?? 'todos';
     filtroDesde.value = filtrosCaja?.desde ?? '';
     filtroHasta.value = filtrosCaja?.hasta ?? '';
     const guardarFiltros = () => ({
-      destino:filtroDestino.value, tipo:filtroTipo.value, moneda:filtroMoneda.value,
+      destino:filtroDestino.value, ingresos:verIngresos, egresos:verEgresos,
+      abierto:filtrosPlegados.open, moneda:filtroMoneda.value,
       desde:filtroDesde.value, hasta:filtroHasta.value
     });
     const coincideFiltro = mov => {
@@ -224,18 +296,25 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         (!filtro.desde || (fecha && fecha >= filtro.desde)) &&
         (!filtro.hasta || (fecha && fecha <= filtro.hasta));
     };
-    filtros.append(campo('Destino de los movimientos',filtroDestino),campo('Ingresos / egresos',filtroTipo),
+    filtros.append(campo('Destino',filtroDestino),
       campo('Moneda',filtroMoneda),campo('Desde',filtroDesde),campo('Hasta',filtroHasta),
       boton('Restablecer filtros', () => {
         filtroDestino.value = destino && !soloPersonal ? destino : 'todos';
-        filtroTipo.value = filtroMoneda.value = 'todos';
+        filtroMoneda.value = 'todos';
+        verIngresos = verEgresos = true;
+        ingresos.actualizar();
+        egresos.actualizar();
         filtroDesde.value = filtroHasta.value = '';
         pintarVista();
       }));
-    for (const el of [filtroDestino,filtroTipo,filtroMoneda,filtroDesde,filtroHasta]){
+    for (const el of [filtroDestino,filtroMoneda,filtroDesde,filtroHasta]){
       el.addEventListener('change', pintarVista);
     }
-    panel.replaceChildren(estilo,saldos,acciones,formulario,estado,filtros,resumenDestino,recibidoCaja,pendientes,lista);
+    const vistaCaja = nodo('div');
+    vistaCaja.className = 'cg-caja-vista';
+    vistaCaja.append(saldos,acciones,formulario,estado,cabeceraMovimientos,tiposMovimiento,
+      filtrosPlegados,recibidoCaja,pendientes,lista);
+    panel.replaceChildren(estilo,vistaCaja);
 
     async function pedirCatalogo() {
       catalogo ||= await api('generalCajaCatalogo',{destino});
@@ -461,7 +540,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       ...caja.movimientos.filter(mov => mov.tipo === 'pago_ejecutado' && !mov.archivado).map(mov => mov.pagoId)
     ]);
     function pintarVista() {
-      pendientes.replaceChildren(nodo('h3','Pendientes'));
+      const resumenPendientes = nodo('summary','Pendientes');
+      pendientes.replaceChildren(resumenPendientes);
       pendientes.hidden = true;
       for (const pago of pagosPendientes.filter(pago =>
         coincideFiltro(pago) && coincideFondo(pago.fondo ?? iniciados.get(pago.id)?.fondo ?? 'proveedores'))) {
@@ -583,6 +663,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         pendientes.append(tarjeta);
       }
 
+      resumenPendientes.textContent = 'Pendientes · ' + (pendientes.childElementCount - 1);
+
       const movimientosBase = caja.movimientos
         .filter(coincideFiltro)
         .filter(mov => coincideFondo(mov.fondo ?? iniciados.get(mov.pagoId)?.fondo) ||
@@ -590,37 +672,15 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         .filter(mov => mov.tipo !== 'pago_iniciado' || mov.archivado || !mov.pagoId || !pagosVinculados.has(mov.pagoId))
         .sort((a,b) => fechaCaja(b.fecha).localeCompare(fechaCaja(a.fecha)));
 
-      const ingresosDestino = new Map(), egresosDestino = new Map();
-      let cambiosDestino = 0;
-      for (const mov of movimientosBase){
-        if (mov.archivado) continue;
-        if (mov.tipo === 'cambio') { cambiosDestino++; continue; }
-        const sentido = sentidoMovimiento(mov);
-        if (sentido === 'ingreso') acumularCaja(ingresosDestino,mov.moneda,mov.monto);
-        if (sentido === 'egreso') acumularCaja(egresosDestino,mov.moneda,mov.monto);
-      }
-      resumenDestino.replaceChildren();
-      for (const [titulo, total, sentido] of [
-        ['Ingresos de la vista', ingresosDestino, 'ingreso'],
-        ['Egresos de la vista', egresosDestino, 'egreso']
-      ]){
-        const tarjeta = nodo('article');
-        tarjeta.append(nodo('h3',titulo));
-        tarjeta.append(...(total.size ? [...total].map(([moneda,monto]) => {
-          const linea = nodo('small'); linea.append(importeConFlecha(monto,moneda,sentido)); return linea;
-        }) : [nodo('small','Sin movimientos')]));
-        resumenDestino.append(tarjeta);
-      }
-      const cambios = nodo('article');
-      cambios.append(nodo('h3','Cambios de moneda'),nodo('p',String(cambiosDestino)),
-        nodo('small','Se muestran aparte de ingresos y egresos.'));
-      resumenDestino.append(cambios);
-
+      destinoActual.textContent = filtroDestino.options[filtroDestino.selectedIndex]?.textContent || 'Todos los destinos';
       const movimientos = movimientosBase.filter(mov => {
-        if (filtroTipo.value === 'todos') return true;
-        if (mov.archivado) return false;
-        if (filtroTipo.value === 'cambio') return mov.tipo === 'cambio';
-        return mov.tipo !== 'cambio' && sentidoMovimiento(mov) === filtroTipo.value;
+        if (verIngresos && verEgresos) return true;
+        if (mov.archivado || mov.tipo === 'cambio') return false;
+        const sentido = sentidoMovimiento(mov);
+        // Los pagos ejecutados por un delegado se pueden consultar en Egresos
+        // como respaldo, aunque no se descuenten otra vez del dinero del general.
+        return (verIngresos && sentido === 'ingreso') ||
+          (verEgresos && (sentido === 'egreso' || mov.tipo === 'pago_ejecutado'));
       });
       const recibidoPorFondo = new Map();
       const abonos = movimientos.filter(mov => mov.tipo === 'abono' && !mov.archivado && sentidoMovimiento(mov) === 'ingreso');
@@ -629,14 +689,17 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         if (!recibidoPorFondo.has(fondo)) recibidoPorFondo.set(fondo,new Map());
         acumularCaja(recibidoPorFondo.get(fondo),mov.moneda,mov.monto);
       }
+      recibidoCaja.hidden = !verIngresos || !abonos.length;
+      if (recibidoCaja.hidden) recibidoCaja.open = false;
       const resumenRecibido = nodo('summary');
-      resumenRecibido.append(nodo('strong','Dinero recibido'));
+      resumenRecibido.append(nodo('strong','Dinero recibido · ' + abonos.length));
+      recibidoCaja.replaceChildren(resumenRecibido);
       for (const [fondo,totales] of recibidoPorFondo) {
         const linea = nodo('small', fondo + ' · ');
         linea.append(...resumenImportes(totales,'ingreso'));
-        resumenRecibido.append(linea);
+        linea.className = 'cg-caja-recibido-total';
+        recibidoCaja.append(linea);
       }
-      recibidoCaja.replaceChildren(resumenRecibido);
       for (const mov of abonos) {
         const abono = nodo('article', fechaVisible(mov.fecha) + ' · ' + (mov.destino || 'Sin destino asignado') + ' · ' + (mov.concepto || 'Abono recibido') + ' · ');
         abono.append(importeConFlecha(mov.monto,mov.moneda,'ingreso'));
@@ -646,7 +709,8 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       }
       if (!abonos.length) recibidoCaja.append(nodo('article','Sin abonos registrados en esta vista.'));
 
-      lista.replaceChildren(nodo('h3','Movimientos'));
+      const diasAbiertos = new Set([...lista.querySelectorAll('.cg-caja-dia[open]')].map(dia => dia.dataset.fecha));
+      lista.replaceChildren();
       const dias = new Map();
       for (const mov of movimientos) {
         const fecha = fechaCaja(mov.fecha);
@@ -656,30 +720,16 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       for (const [fecha,movs] of dias) {
         const dia = nodo('details');
         dia.className = 'cg-caja-dia';
-        dia.open = lista.children.length === 1;
+        dia.dataset.fecha = fecha;
+        dia.open = diasAbiertos.has(fecha);
         const encabezado = nodo('summary');
         encabezado.append(nodo('strong', fechaVisible(fecha) + ' · ' + movs.length +
           (movs.length === 1 ? ' movimiento' : ' movimientos')));
-        const ingresos = new Map();
-        const egresos = new Map();
-        let cambios = 0;
-        for (const mov of movs) {
-          const sentido = sentidoMovimiento(mov);
-          if (sentido === 'ingreso') acumularCaja(ingresos,mov.moneda,mov.monto);
-          if (sentido === 'egreso' && mov.tipo !== 'cambio') acumularCaja(egresos,mov.moneda,mov.monto);
-          if (mov.tipo === 'cambio' && !mov.archivado) cambios++;
-        }
-        for (const [titulo,totales,sentido] of [['Ingresos',ingresos,'ingreso'],['Egresos',egresos,'egreso']]) {
-          if (!totales.size) continue;
-          const linea = nodo('small',titulo + ' · ');
-          linea.append(...resumenImportes(totales,sentido));
-          encabezado.append(linea);
-        }
-        if (cambios) encabezado.append(nodo('small',cambios + (cambios === 1 ? ' cambio de moneda' : ' cambios de moneda')));
         dia.append(encabezado,...movs.map(tarjetaMovimiento));
         lista.append(dia);
       }
-      if (!movimientos.length) lista.append(nodo('p','Sin movimientos registrados.'));
+      if (!movimientos.length) lista.append(nodo('p',!verIngresos && !verEgresos
+        ? 'Activa Ingresos o Egresos para ver los movimientos.' : 'Sin movimientos para esta vista.'));
     }
 
     function resumenImportes(totales, sentido) {
@@ -734,12 +784,16 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       const nombreProveedor = String(
         proveedor?.proveedorNombre ||
         proveedor?.hotelNombre ||
+        mov.proveedor?.proveedorNombre ||
+        mov.proveedor?.hotelNombre ||
+        mov.proveedorNombre ||
+        mov.hotelNombre ||
         ''
       ).trim();
     
       // Priorizar el proveedor sobre el concepto del pago
       const titulo = esPagoProveedor
-        ? nombreProveedor || mov.concepto || tipo
+        ? nombreProveedor || 'Proveedor sin identificar'
         : mov.concepto || tipo;
     
       resumen.append(
@@ -767,7 +821,6 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       // incluso cuando el movimiento está cerrado.
       if (
         esPagoProveedor &&
-        nombreProveedor &&
         mov.concepto &&
         normal(mov.concepto) !== normal(nombreProveedor)
       ) {
