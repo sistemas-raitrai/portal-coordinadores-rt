@@ -8379,7 +8379,7 @@ async function renderResumen(g, pane, actualizarEncabezadoPax = null){
               <div class="meta"><strong>PAX NÓMINA DEL GRUPO:</strong> ${paxNomina.total}</div>
               <div class="meta"><strong>ESTUDIANTES:</strong> ${lineaDistribucionPax(est)} · <strong>ADULTOS:</strong> ${lineaDistribucionPax(adu)}</div>
               ${paxNomina.sinTipo ? `<div class="meta muted">SIN CLASIFICAR: ${paxNomina.sinTipo}</div>` : ''}
-              ${diferenciaReserva ? `<div class="meta" style="color:#92400e"><strong>RESERVA HOTELERA:</strong> ${estReservaTot} estudiantes · ${aduReservaTot} adultos (TOTAL ${estReservaTot + aduReservaTot}). Difiere de la nómina del grupo; verificar con Operaciones.</div>` : ''}
+              ${diferenciaReserva ? `<div class="meta" style="color:#b42318;font-size:.85em">Verifica que la reserva del hotel coincida con la nómina. Si no coincide, comunícate con Operaciones.</div>` : ''}
             ` : `
               <div class="meta"><strong>ESTUDIANTES:</strong> F: ${est.F||0} · M: ${est.M||0} · O: ${est.O||0} (TOTAL ${estTot||0}) · <strong>ADULTOS:</strong> F: ${adu.F||0} · M: ${adu.M||0} · O: ${adu.O||0} (TOTAL ${aduTot||0})</div>
               <div class="meta muted">NÓMINA NO DISPONIBLE · DATOS DE LA RESERVA HOTELERA.</div>
