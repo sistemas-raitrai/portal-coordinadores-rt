@@ -42,14 +42,28 @@ function enlaceGrupo(valor) {
   return url.href;
 }
 function mensaje(m,b) {
-  return ['🚌 ORDEN DE TRASLADO · BARILOCHE','Bus '+b.number+' · '+b.driver,
-    'Coordinador: '+m.coord,'Grupo: '+m.groupName,'Pasajeros del grupo: '+m.pax,
-    m.busIds?.length>1?'Traslado compartido entre '+m.busIds.length+' buses.':'',
-    'Salir hacia recogida: '+(m.approachStart||m.pickup),'Recogida: '+m.pickup+' · '+m.origin,
-    'Destino: '+m.activity,'Llegada prevista: '+(m.arrival||'Por confirmar'),
-    'Inicio actividad: '+(m.activityTime||'Por confirmar'),
-    m.espera?'Esperar al grupo hasta nueva instrucción.':'Disponible desde: '+(m.release||'Por confirmar'),
-    m.notes?'Indicaciones: '+m.notes:''].filter(Boolean).join('\n');
+  const nombres = str(m.coord).split('/').map(nombre => {
+    const primero = nombre.trim().split(/\s+/)[0] || '';
+    return primero.charAt(0).toLocaleUpperCase('es') + primero.slice(1).toLocaleLowerCase('es');
+  }).filter(Boolean).join(' / ');
+  const grupo = str(m.groupName).replace(/\s*\(\d{4}\)\s*$/, '').replace(/\s+/g, ' ');
+  const numero = telefono(b.phone);
+  const conductor = numero ? '@' + numero : str(b.driver);
+  const disponible = m.espera && m.estado !== 'liberado'
+    ? 'En espera'
+    : m.releaseActual || m.release || 'Por confirmar';
+
+  return [
+    '🚌 *N.º BUS ' + b.number + '*' + (conductor ? ' ' + conductor : ''),
+    '',
+    '🕒 Hora de recogida: ' + (m.pickup || 'Por confirmar'),
+    '👤 Coordinador: ' + (nombres || 'Por confirmar'),
+    'Grupo: ' + grupo,
+    '📍 *Destino: ' + str(m.activity) + '*',
+    '✅ Hora esperada disponible: ' + disponible,
+    m.busIds?.length > 1 ? 'Traslado compartido entre ' + m.busIds.length + ' buses.' : '',
+    m.notes ? 'Indicaciones: ' + str(m.notes) : ''
+  ].filter((linea, index) => index === 1 || Boolean(linea)).join('\n');
 }
 
 export async function mostrarBusesBariloche({api,destino,panel,vigente,usuario,hotelGrupo}) {
@@ -93,7 +107,7 @@ export async function mostrarBusesBariloche({api,destino,panel,vigente,usuario,h
 <details class="bb-wide"><summary>Agregar otro bus (opcional)</summary><div data-id="extraBuses" class="bb-list"></div></details>
 <label class="bb-wide">Coordinador / grupo<select data-id="grupo" required></select></label>
 <label class="bb-wide">Actividad<select data-id="actividad"></select></label>
-<label class="bb-wide">Destino manual (regreso / otro)<input data-id="manual"></label>
+<label class="bb-wide">Destino personalizado (opcional)<input data-id="manual"></label>
 <label>Inicio actividad<input data-id="inicio" type="time" required></label>
 <label>Origen / recogida<input data-id="origen" required list="bb-lugares"></label><datalist id="bb-lugares" data-id="lugares"></datalist>
 <label>Minutos para ir a buscar<input data-id="acercamiento" type="number" min="0" max="240" value="20" required></label>
