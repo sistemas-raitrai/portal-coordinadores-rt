@@ -5473,6 +5473,7 @@ async function consultarNominaPortal(accion, datos, { pdf = false } = {}) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`
       },
+      cache: 'no-store',
       body: JSON.stringify({ accion, ...datos })
     }
   );
@@ -5488,7 +5489,7 @@ async function consultarNominaPortal(accion, datos, { pdf = false } = {}) {
   return resultado;
 }
 
-async function abrirFichaDesdeNomina(grupoVentasId, pasajero, boton) {
+async function abrirFichaDesdeNomina(grupoId, pasajero, boton) {
   const modal = document.createElement('dialog');
   modal.className = 'rtFichaNominaDialog';
 
@@ -5519,7 +5520,8 @@ async function abrirFichaDesdeNomina(grupoVentasId, pasajero, boton) {
 
   try {
     const resultado = await consultarNominaPortal('fichaPortalCoordinador', {
-      grupoVentasId,
+      grupoId,
+      grupoVentasId: pasajero.grupoVentasId,
       inscripcionId: pasajero.inscripcionId
     });
 
@@ -5537,13 +5539,11 @@ function cargarDatosNomina(g, actualizar = false) {
   if (!actualizar && datosNominaPorViaje.has(g)) return datosNominaPorViaje.get(g);
 
   const consulta = (async () => {
-    const grupoVentas = await buscarGrupoVentasParaNomina(g);
-    if (!grupoVentas) throw new Error('No se encontró el grupo en Ventas.');
-
-    const grupoVentasId = grupoVentas.id;
-    const { pasajeros } = await consultarNominaPortal('nominaPortalCoordinador', { grupoVentasId });
+    const { pasajeros, grupoVentasId, grupoVentasIds } =
+      await consultarNominaPortal('nominaPortalCoordinador', { grupoId: g.id });
     if (!Array.isArray(pasajeros)) throw new Error('La nómina no está disponible.');
-    return { grupoVentasId, pasajeros: pasajeros.filter(pasajero => pasajero.anulado !== true) };
+    if (pasajeros.some(p => !p.grupoVentasId)) throw new Error('Actualiza el backend de nómina para identificar el origen de cada pasajero.');
+    return { grupoId: g.id, grupoVentasId, grupoVentasIds, pasajeros };
   })();
 
   datosNominaPorViaje.set(g, consulta);
@@ -5559,7 +5559,7 @@ const fichasPorNomina = new WeakMap();
 function cargarFichasNomina(nomina) {
   if (fichasPorNomina.has(nomina)) return fichasPorNomina.get(nomina);
 
-  const { grupoVentasId, pasajeros } = nomina;
+  const { grupoId, pasajeros } = nomina;
   const fichas = new Array(pasajeros.length);
   let siguiente = 0;
 
@@ -5568,7 +5568,8 @@ function cargarFichasNomina(nomina) {
       const indice = siguiente++;
       try {
         const { pasajero } = await consultarNominaPortal('fichaPortalCoordinador', {
-          grupoVentasId,
+          grupoId,
+          grupoVentasId: pasajeros[indice].grupoVentasId,
           inscripcionId: pasajeros[indice].inscripcionId
         });
         fichas[indice] = pasajero || null;
@@ -6250,7 +6251,7 @@ async function renderNominaCoordinador(g, pane, refrescar = false) {
       boton.className = 'btn sec';
       boton.textContent = 'Ver ficha';
       boton.setAttribute('aria-label', `Ver ficha de ${pasajero.nombre}`);
-      boton.onclick = () => abrirFichaDesdeNomina(grupoVentasId, pasajero, boton);
+      boton.onclick = () => abrirFichaDesdeNomina(g.id, pasajero, boton);
 
       fila.append(boton);
       bloque.append(fila);
@@ -7142,14 +7143,13 @@ async function renderOneGroup(
       }
   
       if (
-        selected === "nomina" &&
-        !lazyLoaded.nomina
+        selected === "nomina"
       ) {
         lazyLoaded.nomina = true;
   
         await renderNominaCoordinador(
           g,
-          paneNomina
+          paneNomina, true
         );
       }
   
