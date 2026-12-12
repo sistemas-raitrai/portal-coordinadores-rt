@@ -8340,7 +8340,8 @@ async function renderResumen(g, pane, actualizarEncabezadoPax = null){
         const estTot = paxNomina ? est.total : estReservaTot;
         const aduTot = paxNomina ? adu.total : aduReservaTot;
         const diferenciaReserva = paxNomina && (
-          estReservaTot !== estTot || aduReservaTot !== aduTot || paxNomina.sinTipo
+          estReservaTot + aduReservaTot !== paxNomina.total ||
+          (!paxNomina.sinTipo && (estReservaTot !== estTot || aduReservaTot !== aduTot))
         );
 
         const hab = h.habitaciones || {};
@@ -8379,7 +8380,7 @@ async function renderResumen(g, pane, actualizarEncabezadoPax = null){
               <div class="meta"><strong>PAX NÓMINA DEL GRUPO:</strong> ${paxNomina.total}</div>
               <div class="meta"><strong>ESTUDIANTES:</strong> ${lineaDistribucionPax(est)} · <strong>ADULTOS:</strong> ${lineaDistribucionPax(adu)}</div>
               ${paxNomina.sinTipo ? `<div class="meta muted">SIN CLASIFICAR: ${paxNomina.sinTipo}</div>` : ''}
-              ${diferenciaReserva ? `<div class="meta" style="color:#b42318;font-size:.85em">Verifica que la reserva del hotel coincida con la nómina. Si no coincide, comunícate con Operaciones.</div>` : ''}
+              ${diferenciaReserva ? `<div class="meta" style="color:#66758b;font-size:.85em">Si al llegar al hotel te indican una cantidad de pasajeros distinta a la nómina, comunícate con Operaciones.</div>` : ''}
             ` : `
               <div class="meta"><strong>ESTUDIANTES:</strong> F: ${est.F||0} · M: ${est.M||0} · O: ${est.O||0} (TOTAL ${estTot||0}) · <strong>ADULTOS:</strong> F: ${adu.F||0} · M: ${adu.M||0} · O: ${adu.O||0} (TOTAL ${aduTot||0})</div>
               <div class="meta muted">NÓMINA NO DISPONIBLE · DATOS DE LA RESERVA HOTELERA.</div>
@@ -10186,11 +10187,26 @@ async function openInicioViajeModal(g){
   title.textContent = `INICIO DE VIAJE — ${dmy(g.fechaInicio)}`;
 
   const plan = paxOf(g);
+  // Fotografía de la nómina para comparar con la asistencia declarada.
+  // Una falla de consulta no impide el despacho: queda identificada la fuente alternativa.
+  let paxPlanInicio = { total: plan, A: null, E: null, fuente: 'planificacion_grupo' };
+  try {
+    const nomina = await cargarDatosNomina(g, true);
+    const resumen = await resumirPaxNomina(g, nomina);
+    paxPlanInicio = {
+      total: resumen.total,
+      A: resumen.sinTipo ? null : resumen.A.total,
+      E: resumen.sinTipo ? null : resumen.E.total,
+      fuente: 'nomina'
+    };
+  } catch (error) {
+    console.warn('[INICIO] Nómina no disponible; se utiliza planificación del grupo.', error);
+  }
   const preA = Number(g?.paxViajando?.A || 0);
   const preE = Number(g?.paxViajando?.E || 0);
 
   body.innerHTML = `
-    <div class="meta">PLANIFICADO: <strong>${plan}</strong> PAX</div>
+    <div class="meta">PLANIFICADO: <strong>${paxPlanInicio.total}</strong> PAX${paxPlanInicio.A !== null ? ` (A:${paxPlanInicio.A} · E:${paxPlanInicio.E})` : ''}${paxPlanInicio.fuente !== 'nomina' ? ' · Nómina no disponible' : ''}</div>
     <div class="rowflex" style="margin:.5rem 0">
       <input id="ivA" type="number" min="0" inputmode="numeric" placeholder="ADULTOS (A)" value="${preA||''}" />
       <input id="ivE" type="number" min="0" inputmode="numeric" placeholder="ESTUDIANTES (E)" value="${preE||''}" />
@@ -10207,10 +10223,16 @@ async function openInicioViajeModal(g){
   $A.oninput = recalc; $E.oninput = recalc;
 
    // === REEMPLAZA DESDE AQUÍ ===
-   body.querySelector('#ivSave').onclick = async () => {
-     const A = Math.max(0, Number($A.value||0));
-     const E = Math.max(0, Number($E.value||0));
+   const btnGuardarInicio = body.querySelector('#ivSave');
+   btnGuardarInicio.onclick = async () => {
+     if (btnGuardarInicio.disabled) return;
+     const A = Number($A.value || 0);
+     const E = Number($E.value || 0);
      const total = A + E;
+     if (![A, E, total].every(n => Number.isSafeInteger(n) && n >= 0)) {
+       alert('Ingresa cantidades enteras y no negativas.');
+       return;
+     }
    
      // Si no es el día de inicio y NO es STAFF, pedimos confirmación
      if (!isToday(g.fechaInicio) && !state.is){
@@ -10219,22 +10241,36 @@ async function openInicioViajeModal(g){
      }
    
      const path = doc(db,'grupos',g.id);
-   
-     // 1) Guardado principal (si falla, aborta)
+     btnGuardarInicio.disabled = true;
+     const inicioId = crypto.randomUUID();
+     const by = (state.user.email || '').toLowerCase();
+     // Guardado atómico: un doble clic u otro dispositivo no inicia el mismo viaje dos veces.
      try {
-       await updateDoc(path, {
-         paxViajando: { A, E, total, by:(state.user.email||'').toLowerCase(), updatedAt: serverTimestamp() },
-         viaje: { ...(g.viaje||{}), estado:'EN_CURSO', inicio:{ at: serverTimestamp(), by:(state.user.email||'').toLowerCase() } }
+       await runTransaction(db, async tx => {
+         const snap = await tx.get(path);
+         if (!snap.exists()) throw new Error('El grupo no existe.');
+         const actual = snap.data();
+         if (actual.viaje?.inicio?.at || ['EN_CURSO','FINALIZADO'].includes(actual.viaje?.estado)) {
+           throw new Error('El viaje ya fue iniciado. Actualiza el portal.');
+         }
+         tx.update(path, {
+           paxViajando: { A, E, total, by, updatedAt: serverTimestamp() },
+           viaje: {
+             ...(actual.viaje || {}), estado: 'EN_CURSO',
+             inicio: { at: serverTimestamp(), by, inicioId, paxPlanificado: paxPlanInicio }
+           }
+         });
        });
      } catch (e) {
        console.error('INICIO: updateDoc FAILED', e?.code, e);
-       alert('No fue posible guardar el inicio del viaje. ' + (e?.code || ''));
+       alert('No fue posible guardar el inicio del viaje. ' + (e?.message || e?.code || ''));
+       btnGuardarInicio.disabled = false;
        return; // aborta si falló el guardado principal
      }
    
      // 2) Log inmutable (si falla, no bloquea)
      try {
-       await appendViajeLog(g.id, 'INICIO', `INICIO DE VIAJE — A:${A} · E:${E} · TOTAL:${total}`, { A, E, total });
+       await appendViajeLog(g.id, 'INICIO', `INICIO DE VIAJE — A:${A} · E:${E} · TOTAL:${total}`, { A, E, total, inicioId, paxPlanificado: paxPlanInicio });
      } catch (e) {
        console.warn('appendViajeLog falló (no bloquea):', e?.code, e);
      }
@@ -10242,7 +10278,7 @@ async function openInicioViajeModal(g){
      // 3) Refresco local + re-render (si falla, no bloquea)
      try {
        g.paxViajando = { A, E, total };
-       g.viaje = { ...(g.viaje||{}), estado:'EN_CURSO', inicio:{ at:new Date(), by:(state.user.email||'').toLowerCase() } };
+       g.viaje = { ...(g.viaje||{}), estado:'EN_CURSO', inicio:{ at:new Date(), by, inicioId, paxPlanificado: paxPlanInicio } };
        document.getElementById('modalBack').style.display='none';
        await renderOneGroup(g);
      } catch (e) {
