@@ -8991,7 +8991,6 @@ function clasificarActividadOperativa(nombre = '') {
   ) {
     return {
       tipo: 'COMIDA_HOTEL',
-      icono: '🍽️',
       etiqueta: 'COMIDA EN HOTEL'
     };
   }
@@ -9005,14 +9004,12 @@ function clasificarActividadOperativa(nombre = '') {
   ) {
     return {
       tipo: 'TRASLADO',
-      icono: '🚌',
       etiqueta: 'TRASLADO'
     };
   }
 
   return {
     tipo: 'OTRA',
-    icono: '📝',
     etiqueta: 'ACTIVIDAD OPERATIVA'
   };
 }
@@ -9331,7 +9328,7 @@ function actualizarResumenRegistroActividad(
     guardado?.paxFinal !== null
   ) {
     resumen.textContent =
-      `👥 ${guardado.paxFinal}`;
+      `PAX: ${guardado.paxFinal}`;
 
     resumen.hidden = false;
   } else {
@@ -9991,21 +9988,6 @@ async function renderActs(
           '.rtEncabezadoActividad'
         );
 
-      encabezado.insertAdjacentHTML(
-        'afterbegin',
-        `
-          <span
-            aria-hidden="true"
-            style="
-              flex:0 0 auto;
-              font-size:1.15rem;
-            "
-          >
-            ${clasificacion.icono}
-          </span>
-        `
-      );
-
       /*
        * El encabezado queda compacto:
        * nombre, indicador de asistencia si existe y botón +.
@@ -10032,7 +10014,7 @@ async function renderActs(
               ${
                 paxInicial === ''
                   ? ''
-                  : `👥 ${escapeHTMLServicio(
+                  : `PAX: ${escapeHTMLServicio(
                       paxInicial
                     )}`
               }
