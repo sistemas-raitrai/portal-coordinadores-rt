@@ -452,7 +452,7 @@ async function preparePrintForGroup(g){
     htmlHoteles += `<div class="muted">SIN ASIGNACIONES.</div>`;
   }
 
-  // ===== Sección: ITINERARIO (oculta "DESAYUNO HOTEL", proveedor/contacto/dirección + VOUCHER + indicaciones del item) =====
+  // ===== Sección: ITINERARIO (todas las actividades + proveedor/contacto + voucher + indicaciones) =====
   let htmlItin = `<h2>ITINERARIO</h2>`;
   const byDate = g.itinerario || {};
   const fechas = Object.keys(byDate).sort();
@@ -463,16 +463,14 @@ async function preparePrintForGroup(g){
       let acts = byDate[f];
       if (!Array.isArray(acts)) acts = Object.values(acts||{}).filter(x=>x && typeof x==='object');
 
-      // ocultar "DESAYUNO HOTEL"
-      acts = acts.filter(a => norm(a.actividad) !== 'DESAYUNO HOTEL')
-                 .sort((a,b)=> tVal(a?.horaInicio) - tVal(b?.horaInicio));
+      acts = acts.slice().sort(compararHorarioItinerario);
       if (!acts.length) continue;
 
       htmlItin += `<h3>${dmySafe(f)}</h3>`;
 
       for (const a of acts){
         const actName = norm(a.actividad||'');
-        const horaL   = a.horaInicio ? ` · ${a.horaInicio}${a.horaFin?('—'+a.horaFin):''}` : '';
+        const horaL = ' · ' + horarioItinerario(a);
 
         // Resolver datos de servicio/proveedor si existe helper; si no, usa lo que venga en el item
         let provLines = '';
@@ -626,6 +624,50 @@ const timeVal = (t) => {
   const mi = Math.max(0, Math.min(59, parseInt(m[2],10)));
   return h*60 + mi;
 };
+
+
+/* HORARIOS DEL ITINERARIO — presentación, sin modificar datos persistidos. */
+function nombreHorarioItinerario(valor = '') {
+  return String(valor ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+}
+
+function horaValidaItinerario(valor) {
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(valor ?? '').trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return '';
+  return m[1].padStart(2, '0') + ':' + m[2];
+}
+
+function esHitoItinerario(act) {
+  const nombre = nombreHorarioItinerario(act?.actividad || act?.nombre || act?.titulo);
+  return /^(?:SALIDA(?:\b|$)|RECOGIDA(?:\b|$)|PRESENTACION(?:\b|$)|LLEGADA(?:\b|$)|REGRESO AL HOTEL(?:\b|$)|REUNION DEL GRUPO(?:\b|$)|(?:CHECK|CHEQ)\s*(?:IN|OUT)(?:\b|$))/.test(nombre);
+}
+
+function horarioItinerario(act) {
+  const inicio = horaValidaItinerario(act?.horaInicio) || horaValidaItinerario(act?.hora);
+  const fin = horaValidaItinerario(act?.horaFin);
+  if (esHitoItinerario(act)) return inicio || 'Hora por confirmar';
+  if (!inicio) return fin ? 'Término ' + fin + ' · Inicio por confirmar' : 'Hora por confirmar';
+  if (!fin || inicio === fin) return inicio;
+  return inicio + ' – ' + fin + (fin < inicio ? ' (+1 día)' : '');
+}
+
+// Se respeta el día operativo que ya trae el itinerario. No se cambian
+// las fechas ni las claves de asistencia, vouchers o bitácora.
+function ordenHorarioItinerario(act) {
+  const inicio = horaValidaItinerario(act?.horaInicio) || horaValidaItinerario(act?.hora);
+  if (!inicio) return 1e9;
+  const minutos = timeVal(inicio);
+  return minutos <= 4 * 60 ? minutos + 1440 : minutos;
+}
+
+function compararHorarioItinerario(a, b) {
+  return ordenHorarioItinerario(a) - ordenHorarioItinerario(b);
+}
+
+function textoBusquedaItinerario(act) {
+  return [act?.actividad, act?.proveedor, horarioItinerario(act)].join(' ');
+}
 
 /* ===== DEBUG HOTEL ===== */
 const DEBUG_HOTEL = true;
@@ -2919,8 +2961,8 @@ async function preparePrintActaFinanzas(g, snap){
         lines.push(`     - ${fTxt}:`);
 
         // TODAS las actividades de ese día, una por línea
-        acts.forEach(a=>{
-          const h   = a.horaInicio || a.hora || '';
+        acts.slice().sort(compararHorarioItinerario).forEach(a=>{
+          const h = horarioItinerario(a);
           const nom = a.actividad || a.nombre || a.titulo || '';
           const prov = (a.proveedor || a.proveedorNombre || a.provNombre || '');
           let linea = '       · ';
@@ -2959,9 +3001,9 @@ async function preparePrintActaFinanzas(g, snap){
         const fechaLabel = dmySafe(fechaISO) || fechaISO;
         lines.push(`   • ${fechaLabel}`);
 
-        for (const a of acts){
+        for (const a of acts.slice().sort(compararHorarioItinerario)){
           const actName = (a.actividad || a.nombre || a.titulo || '').toString().toUpperCase();
-          const hora    = (a.horaInicio || a.hora || '').toString();
+          const hora = horarioItinerario(a);
           const prov    = (a.proveedor || a.proveedorNombre || a.provNombre || '').toString().toUpperCase();
 
           const headParts = [];
@@ -8928,7 +8970,7 @@ function countItinHits(g, qNorm){
   const map=g.itinerario||{};
   for(const f of Object.keys(map)){
     const arr = Array.isArray(map[f]) ? map[f] : [];
-    c += arr.filter(a => norm([a.actividad,a.proveedor,a.horaInicio,a.horaFin].join(' ')).includes(qNorm)).length;
+    c += arr.filter(a => norm(textoBusquedaItinerario(a)).includes(qNorm)).length;
   }
   return c;
 }
@@ -8938,7 +8980,7 @@ function countItinHits(g, qNorm){
  * como servicio formal en servicios.js.
  */
 function clasificarActividadOperativa(nombre = '') {
-  const texto = norm(nombre);
+  const texto = nombreHorarioItinerario(nombre);
 
   if (
     texto.includes('DESAYUNO') ||
@@ -9384,7 +9426,7 @@ function renderItinerario(g, pane, preferDate) {
   const qNorm = norm(state.groupQ || '');
   const visibles = qNorm
     ? fechas.filter(fecha => (itinerario[fecha] || []).some(act =>
-        norm([act.actividad, act.proveedor, act.horaInicio, act.horaFin].join(' '))
+        norm(textoBusquedaItinerario(act))
           .includes(qNorm)
       ))
     : fechas;
@@ -9474,30 +9516,11 @@ async function renderActs(
         grupo
       ) || [];
 
-    const matchHotel = hoteles.find(
-      hotel => {
-        const checkIn = toISO(
-          hotel.checkIn
-        );
-
-        const checkOut = toISO(
-          hotel.checkOut
-        );
-
-        return (
-          checkIn &&
-          checkOut &&
-          fechaISO >= checkIn &&
-          fechaISO < checkOut
-        );
-      }
-    );
-
-    const hotelName = String(
-      matchHotel?.hotelNombre ||
-      matchHotel?.hotel?.nombre ||
-      ''
-    ).toUpperCase();
+    const contextoHotel = hotelContextForDay(hoteles, fechaISO);
+    const matchHotel = contextoHotel.current;
+    const nombreHotel = hotel => String(hotel?.hotelNombre || hotel?.hotel?.nombre || '').toUpperCase();
+    const hotelName = nombreHotel(matchHotel);
+    const nextHotelName = nombreHotel(contextoHotel.nextSameDay);
 
     const isLastDay =
       toISO(
@@ -9508,7 +9531,9 @@ async function renderActs(
 
     if (hotelName) {
       linea =
-        `ALOJAMIENTO EN "${hotelName}"`;
+        contextoHotel.saliente
+          ? `CHECK OUT DE "${hotelName}"${nextHotelName ? ' · CHECK IN EN "' + nextHotelName + '"' : ''}`
+          : `ALOJAMIENTO EN "${hotelName}"`;
     }
 
     if (isLastDay) {
@@ -9559,22 +9584,13 @@ async function renderActs(
    */
   actividades = actividades
     .slice()
-    .sort(
-      (a, b) =>
-        timeVal(a?.horaInicio) -
-        timeVal(b?.horaInicio)
-    );
+    .sort(compararHorarioItinerario);
 
   if (busqueda) {
     actividades = actividades.filter(
       actividad =>
         norm(
-          [
-            actividad.actividad,
-            actividad.proveedor,
-            actividad.horaInicio,
-            actividad.horaFin
-          ].join(' ')
+          textoBusquedaItinerario(actividad)
         ).includes(
           busqueda
         )
@@ -9620,14 +9636,7 @@ async function renderActs(
     tarjeta.dataset.actKey =
       actKey;
 
-    const horas = [act.horaInicio, act.hora, act.horaFin]
-      .map(valor => String(valor ?? '').trim())
-      .map(valor => /^--[:.]--$/.test(valor) ? '' : valor);
-    const inicio = horas[0] || horas[1];
-    const fin = horas[2];
-    const horario = inicio
-      ? (fin && fin !== inicio ? `${inicio} – ${fin}` : inicio)
-      : (fin ? `Término ${fin} · Inicio por confirmar` : 'Hora por confirmar');
+    const horario = horarioItinerario(act);
 
     const estadoHTML = estado
       ? (
@@ -10506,10 +10515,7 @@ function construirMensajeWhatsAppServicio(
     'SERVICIO'
   ).toString().trim();
 
-  const horario = [
-    actividad?.horaInicio,
-    actividad?.horaFin
-  ].filter(Boolean).join(' - ');
+  const horario = horarioItinerario(actividad);
 
   const partes = [
     'Hola, soy coordinador(a) de Rai Trai.',
@@ -10872,7 +10878,7 @@ function isMealAct(name=''){
 function isCheckoutAct(name=''){
   const s = String(name||'').toUpperCase();
   // acepta variaciones: CHEQ OUT, CHECK OUT, CHECK-OUT, CHECKOUT
-  return /\bCHE?CK[-\s]?OUT\b|\bCHEQ\s?OUT\b/.test(s);
+  return /^(?:CHECK|CHEQ)\s*OUT(?:\b|$)/.test(nombreHorarioItinerario(s));
 }
 
 function threadKeyForGeneral(destino, actName){
@@ -10922,54 +10928,38 @@ function getDayActsArray(grupo, fechaISO){
   let acts = (grupo?.itinerario && grupo.itinerario[fechaISO]) ? grupo.itinerario[fechaISO] : [];
   if (!Array.isArray(acts)) acts = Object.values(acts || {}).filter(x => x && typeof x === 'object');
   // Orden por hora
-  return acts.slice().sort((a,b)=> timeVal(a?.horaInicio) - timeVal(b?.horaInicio));
+  return acts.slice().sort(compararHorarioItinerario);
 }
 
 // Encuentra el hotel "vigente" para ese día (checkIn <= día < checkOut)
 // y, si hay cambio de hotel el MISMO día, detecta el "siguiente del mismo día".
 function hotelContextForDay(hoteles, fechaISO){
-  const f = String(fechaISO||'');
-  let current = null, nextSameDay = null;
-
-  for (const h of hoteles || []){
-    const ci = toISO(h.checkIn), co = toISO(h.checkOut);
-    if (ci && co && (f >= ci) && (f < co)) current = h;
-  }
-  // Si hay una asignación con checkIn EXACTO ese día, podría ser el nuevo hotel del mismo día
-  for (const h of hoteles || []){
-    const ci = toISO(h.checkIn);
-    if (ci && ci === f){
-      // sólo considera nextSameDay si NO es el mismo objeto que current
-      if (!current || current.id !== h.id) nextSameDay = h;
-    }
-  }
-  return { current, nextSameDay };
+  const f = String(fechaISO || '');
+  const lista = (hoteles || []).filter(h => toISO(h.checkIn) && toISO(h.checkOut));
+  const saliente = lista.find(h => toISO(h.checkIn) < f && toISO(h.checkOut) === f) || null;
+  const vigente = lista.find(h => toISO(h.checkIn) <= f && f < toISO(h.checkOut)) || null;
+  const entrante = lista.find(h => toISO(h.checkIn) === f && f < toISO(h.checkOut)) || null;
+  return { current: saliente || vigente, nextSameDay: saliente ? entrante : null, saliente };
 }
 
-// ¿El ACT ocurre después del CHEQ OUT del día?
 function isAfterCheckout(act, dayActs){
-  // Busca el primer CHEQ OUT con hora válida
-  const co = dayActs.find(a => isCheckoutAct(a?.actividad) && timeVal(a?.horaInicio) < 1e9);
+  const co = dayActs.find(a => isCheckoutAct(a?.actividad) &&
+    (horaValidaItinerario(a?.horaInicio) || horaValidaItinerario(a?.hora)));
   if (!co) return false;
-  const actT = timeVal(act?.horaInicio);
-  const coT  = timeVal(co?.horaInicio);
-  return (actT < 1e9) && (coT < 1e9) && (actT >= coT);
+  const actT = ordenHorarioItinerario(act);
+  const coT = ordenHorarioItinerario(co);
+  return actT < 1e9 && coT < 1e9 && actT >= coT;
 }
 
-// Para comidas, decide HOTEL correcto considerando CHEQ OUT y posible cambio en el mismo día
 function pickHotelForMeal(grupo, fechaISO, act, hoteles){
-  const { current, nextSameDay } = hotelContextForDay(hoteles, fechaISO);
-  const meal = isMealAct(act?.actividad||'');
+  const { current, nextSameDay, saliente } = hotelContextForDay(hoteles, fechaISO);
+  const meal = isMealAct(act?.actividad || '');
   if (!meal) return null;
-
-  // DESAYUNO: se asume siempre en el hotel "current"
+  // El desayuno de salida corresponde al hotel de la noche anterior.
   if (meal === 'DESAYUNO') return current || nextSameDay || null;
-
-  // ALMUERZO/CENA: si hubo CHEQ OUT antes de la hora de esta comida y existe nextSameDay → usar nextSameDay
-  const dayActs = getDayActsArray(grupo, fechaISO);
-  if (isAfterCheckout(act, dayActs) && nextSameDay) return nextSameDay;
-
-  // Si no, se mantiene el hotel vigente
+  if (saliente && isAfterCheckout(act, getDayActsArray(grupo, fechaISO))) {
+    return nextSameDay || null;
+  }
   return current || nextSameDay || null;
 }
 
@@ -11620,9 +11610,9 @@ function buildPrintTextDespacho(grupo, opts){
   const fechas = Array.from(byDate.keys()).sort();
   fechas.forEach((f, idx)=>{
     out += `<div class="h2">DÍA ${idx+1} – ${formatDateReadable(f)}</div>\n`;
-    const items = (byDate.get(f)||[]).slice().sort((a,b)=>(a.hora||'').localeCompare(b.hora||''));
+    const items = (byDate.get(f)||[]).slice().sort((a,b)=>(a.orden ?? 1e9)-(b.orden ?? 1e9));
     items.forEach(a=>{
-      out += `${a.actividad}\n`;   // sin hora
+      out += `${a.hora || 'Hora por confirmar'} · ${a.actividad}\n`;
     });
     out += '\n';
   });
@@ -11672,16 +11662,13 @@ async function collectItinLines(grupo){
     let acts = (grupo.itinerario && grupo.itinerario[f]) ? grupo.itinerario[f] : [];
     if (!Array.isArray(acts)) acts = Object.values(acts||{}).filter(x => x && typeof x === 'object');
 
-    // Ocultar "Desayuno Hotel" en la recolección IMPRESIÓN (completa)
-    acts = acts.filter(a => String(a?.actividad || '').toUpperCase() !== 'DESAYUNO HOTEL');
-
-    // ordenar por hora
-    acts = acts.slice().sort((a,b)=> timeVal(a?.horaInicio) - timeVal(b?.horaInicio));
+    // Todas las actividades, ordenadas por día operativo.
+    acts = acts.slice().sort(compararHorarioItinerario);
 
     for (const a of acts){
       try{
         const actName = (a?.actividad || '').toString();
-        const servicio = await findServicio(grupo.destino, actName).catch(()=>null);
+        const servicio = await findServicio({ destino: a.servicioDestino || grupo.destino, anoViaje: grupo.anoViaje || state.anoViajeActivo, servicioId: a.servicioId || '', nombre: actName }).catch(()=>null);
         const provNom  = (servicio?.proveedor || a?.proveedor || '').toString();
         let provDoc    = null;
         if (provNom) provDoc = await fetchProveedorByDestino((grupo.destino||'').toString().toUpperCase(), provNom).catch(()=>null);
@@ -11694,7 +11681,8 @@ async function collectItinLines(grupo){
 
         out.push({
           fechaISO: f,
-          hora: '',
+          hora: horarioItinerario(a),
+          orden: ordenHorarioItinerario(a),
           actividad: actName.toUpperCase(),
           proveedor: provTxt,
           contacto: [contacto, telefono, correo].filter(Boolean).join(' · '),
@@ -11716,11 +11704,8 @@ async function collectItinLinesFast(grupo){
     let acts = (grupo.itinerario && grupo.itinerario[f]) ? grupo.itinerario[f] : [];
     if (!Array.isArray(acts)) acts = Object.values(acts||{}).filter(x => x && typeof x === 'object');
 
-    // Ocultar "Desayuno Hotel" en la recolección IMPRESIÓN (rápida)
-    acts = acts.filter(a => String(a?.actividad || '').toUpperCase() !== 'DESAYUNO HOTEL');
-
-    // orden por hora
-    acts = acts.slice().sort((a,b)=> timeVal(a?.horaInicio) - timeVal(b?.horaInicio));
+    // Todas las actividades, ordenadas por día operativo.
+    acts = acts.slice().sort(compararHorarioItinerario);
 
     for (const a of acts){
       const actName = (a?.actividad || '').toString().toUpperCase();
@@ -11728,7 +11713,8 @@ async function collectItinLinesFast(grupo){
 
       out.push({
         fechaISO: f,
-        hora: a?.horaInicio || '--:--',
+        hora: horarioItinerario(a),
+        orden: ordenHorarioItinerario(a),
         actividad: actName,
         proveedor: (a?.proveedor || '').toString().toUpperCase(),  // lo que venga en el act
         contacto: '',                                              // sin consultas (rápido)
@@ -11832,6 +11818,7 @@ async function openPrintDespacho(g, w){
   const itinRows = (itin||[]).map(x => `
     <tr>
       <td>${dmy(x.fechaISO)}</td>
+      <td>${escapeHTMLServicio(x.hora || 'Hora por confirmar')}</td>
       <td>${(x.actividad||'').toString().toUpperCase()}</td>
       <td>${(x.proveedor||'').toString().toUpperCase()}</td>
       <td>${x.contacto||'—'}</td>
@@ -11844,7 +11831,7 @@ async function openPrintDespacho(g, w){
       <thead>
         <tr><th>FECHA</th><th>HORA</th><th>ACTIVIDAD</th><th>PROVEEDOR</th><th>CONTACTO</th><th>ESTADO</th></tr>
       </thead>
-      <tbody>${itinRows || '<tr><td colspan="5" class="muted">SIN ACTIVIDADES.</td></tr>'}</tbody>
+      <tbody>${itinRows || '<tr><td colspan="6" class="muted">SIN ACTIVIDADES.</td></tr>'}</tbody>
     </table>
   `;
 
@@ -12450,15 +12437,7 @@ async function openActividadModal(
 
       <div class="meta">
         <strong>HORARIO:</strong>
-        ${escapeHTMLServicio(
-          act?.horaInicio ||
-          '--:--'
-        )}
-        –
-        ${escapeHTMLServicio(
-          act?.horaFin ||
-          '--:--'
-        )}
+        ${escapeHTMLServicio(horarioItinerario(act))}
       </div>
 
       <div class="meta">
