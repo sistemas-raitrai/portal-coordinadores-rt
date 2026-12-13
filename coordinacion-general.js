@@ -1926,12 +1926,28 @@ function mostrarHoy(vista,destino) {
         const detalle = document.createElement('ul');
         for (const {grupo,item,lugares} of filas.sort((a,b)=>a.grupo.nombre.localeCompare(b.grupo.nombre,'es'))) {
           const li = document.createElement('li');
-          li.textContent = [grupo.nombre,'Vendedor: ' + (grupo.vendedor || 'Sin informar'),item.pax != null ? item.pax + ' pax programados' : 'Pax sin informar',
+          li.style.marginBottom = '.8rem';
+          const nombre = document.createElement('strong');
+          nombre.textContent = grupo.nombre;
+          li.append(nombre);
+          const desglose = [
             item.estudiantes != null && item.estudiantes + ' estudiantes',
-            item.adultos != null && item.adultos + ' adultos',
-            item.paxReal != null && item.paxReal + ' pax reales',
-            grupo.coordinadores?.join(' / ') || 'Coordinador sin informar',
-            'Hotel: ' + hotelesGrupoEnFecha(grupo,diaAnterior), [...lugares].join(' / ')].filter(Boolean).join(' · ');
+            item.adultos != null && item.adultos + ' adultos'
+          ].filter(Boolean).join(' · ');
+          const pax = item.pax != null ? item.pax + ' PAX programados' : 'PAX sin informar';
+          const campos = [
+            'Vendedor: ' + (grupo.vendedor || 'Sin informar'),
+            pax + (desglose ? ' (' + desglose + ')' : ''),
+            item.paxReal != null && item.paxReal + ' PAX reales',
+            'Coordinador: ' + (grupo.coordinadores?.join(' / ') || 'Sin informar'),
+            'Hotel: ' + hotelesGrupoEnFecha(grupo,diaAnterior),
+            lugares.size && 'Lugar: ' + [...lugares].join(' / ')
+          ].filter(Boolean);
+          for (const campo of campos) {
+            const linea = document.createElement('div');
+            linea.textContent = campo;
+            li.append(linea);
+          }
           detalle.append(li);
         }
         tarjeta.append(titulo,detalle);
@@ -2016,7 +2032,7 @@ function agruparContadorGeneral(grupos, desde, hasta, filtro) {
       }
       const dia = actividad.fechas.get(fecha);
       if (!dia.grupos.has(grupo.id)) {
-        dia.grupos.set(grupo.id, { nombre: grupo.nombre || grupo.id, vendedor: grupo.vendedor, totales: {} });
+        dia.grupos.set(grupo.id, { nombre: grupo.nombre || grupo.id, totales: {} });
       }
       actividad.grupos.add(grupo.id);
       acumularContadorGeneral(actividad.totales, item);
@@ -2069,7 +2085,7 @@ function pintarContadorGeneral(lista, actividades) {
       const tabla = document.createElement('table');
       tabla.style.cssText = 'width:100%;text-align:left;border-spacing:.5rem';
       const filaTitulos = tabla.createTHead().insertRow();
-      for (const texto of ['Grupo', 'Vendedor', 'PAX', 'Estudiantes', 'Adultos / profesores']) {
+      for (const texto of ['Grupo', 'PAX', 'Estudiantes', 'Adultos / profesores']) {
         const celda = document.createElement('th');
         celda.scope = 'col';
         celda.textContent = texto;
@@ -2082,7 +2098,6 @@ function pintarContadorGeneral(lista, actividades) {
         nombre.scope = 'row';
         nombre.textContent = grupo.nombre;
         fila.append(nombre);
-        fila.insertCell().textContent = grupo.vendedor || 'Sin informar';
         for (const campo of camposContadorGeneral) {
           fila.insertCell().textContent = cifraContadorGeneral(grupo.totales[campo]);
         }
@@ -2105,7 +2120,7 @@ function pintarCruceContador(panel, grupos, fechaA, actividadA, fechaB, activida
   titulo.textContent = actividadB ? 'Cruce de actividades' : 'Grupos en la fecha consultada';
   const tabla = document.createElement('table');
   const encabezado = tabla.createTHead().insertRow();
-  for (const nombre of ['Grupo','Vendedor','Coordinación','PAX del grupo','Actividad A · ' + dmy(fechaA),
+  for (const nombre of ['Grupo','Coordinación','PAX del grupo','Actividad A · ' + dmy(fechaA),
     ...(actividadB ? ['Actividad B · ' + dmy(fechaB),'Cruce'] : [])]) {
     const th = document.createElement('th');
     th.scope = 'col';
@@ -2132,7 +2147,7 @@ function pintarCruceContador(panel, grupos, fechaA, actividadA, fechaB, activida
     if (!a.presente && !a.asiste && !b?.presente && !b?.asiste) continue;
     const {estudiantes,adultos,total} = grupo.paxGrupo || {};
     const fila = cuerpo.insertRow();
-    const celdas = [grupo.nombre,grupo.vendedor || 'Sin informar',grupo.coordinadores?.join(' / ') || 'Sin informar',
+    const celdas = [grupo.nombre,grupo.coordinadores?.join(' / ') || 'Sin informar',
       (estudiantes ?? '—') + ' estudiantes · ' + (adultos ?? '—') + ' adultos · ' + (total ?? '—') + ' total',
       a.detalle];
     if (b) celdas.push(b.detalle,a.asiste && b.asiste ? 'Ambas' : a.asiste ? 'Solo A' : b.asiste ? 'Solo B' : 'Ninguna');
