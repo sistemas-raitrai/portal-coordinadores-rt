@@ -798,7 +798,7 @@ async function openModule() {
     return;
   }
   try {
-    const { grupos } = await api('generalGrupos', { destino: destination().id });
+    const { grupos } = await api('generalGrupos', { destino: destination().id, incluirVendedor:true });
     if (request !== generation) return;
     $('resultado').textContent = grupos.length ? '' : 'No hay grupos para este destino.';
     if (!grupos.length) return;
@@ -806,7 +806,7 @@ async function openModule() {
     for (const group of grupos) {
       const inicio = group.fechaInicio?.split('-').reverse().join('/');
       const nombre = ("" + String((inicio ? 'Inicio ' + inicio : 'Sin fecha de inicio')) + " · " + String((group.nombre)) + "");
-      $('grupo').append(new Option(nombre, group.id));
+      $('grupo').append(new Option(nombre + ' · Vendedor: ' + (group.vendedor || 'Sin informar'), group.id));
     }
     $('grupo').hidden = $('label-grupo').hidden = false;
   } catch (error) {
@@ -819,12 +819,12 @@ async function mostrarEncuestasGeneral({api,destino,panel,vigente}) {
   selector.setAttribute('aria-label','Grupo');
   const salida = document.createElement('div');
   salida.setAttribute('aria-live','polite');
-  const {grupos} = await api('generalGrupos',{destino}).catch(error=>{
+  const {grupos} = await api('generalGrupos',{destino,incluirVendedor:true}).catch(error=>{
     if (vigente()) panel.textContent = error.message;
     return {};
   });
   if (!vigente() || !grupos) return;
-  selector.append(new Option('Selecciona un grupo',''),...grupos.map(g=>new Option(g.nombre,g.id)));
+  selector.append(new Option('Selecciona un grupo',''),...grupos.map(g=>new Option(g.nombre + ' · Vendedor: ' + (g.vendedor || 'Sin informar'),g.id)));
   panel.replaceChildren(selector,salida);
   let consulta = 0;
   selector.addEventListener('change',async ()=>{
@@ -864,8 +864,16 @@ function mostrarVouchers(request, destino) {
     lista.replaceChildren();
     estado.textContent = 'Consultando vouchers…';
     try {
-      const filas = reusar && resultados?.dia === dia ? resultados.filas :
-        (await api('generalVouchers', { destino, fecha: dia })).filas;
+      let filas;
+      if (reusar && resultados?.dia === dia) filas = resultados.filas;
+      else {
+        const [vouchers, info] = await Promise.all([
+          api('generalVouchers', { destino, fecha: dia }),
+          api('generalGrupos', { destino, incluirVendedor:true }).catch(() => ({grupos:[]}))
+        ]);
+        const vendedores = new Map(info.grupos.map(g => [g.id, g.vendedor]));
+        filas = vouchers.filas.map(fila => ({...fila, vendedor:vendedores.get(fila.grupoId) || 'No disponible'}));
+      }
       if (!vigente()) return;
       resultados = { dia, filas };
       actividad.opciones(filas.map(fila => fila.actividad));
@@ -1102,7 +1110,7 @@ function tarjetaVoucherGeneral(fila, filtros, vigente, notificar, filasDia) {
     '', 'Saludos,', 'Coordinación General · Rai Trai'
   ].join('\n');
   const fechaEnvio = correo?.fecha ? new Date(correo.fecha).toLocaleString('es-CL', { timeZone: 'America/Santiago' }) : '';
-  tarjeta.innerHTML = ("\n    <h3>" + String((esc(fila.grupo))) + "</h3>\n    <p>" + String((esc([fila.hora, fila.proveedor].filter(Boolean).join(' · ')))) + "</p>\n    <p data-envio><strong>" + String((esc(etiquetaEnvioVoucher(correo)))) + "</strong>\n      " + String((esc([correo?.destinatario, fechaEnvio].filter(Boolean).join(' · ')))) + "</p>\n    <details>\n      <summary>Historial de envíos</summary>\n      <div data-historial></div>\n    </details>\n    " + String((fila.ambiguo ? '<p>Hay dos actividades con el mismo nombre en este grupo y fecha. Revisa el itinerario para identificar el servicio.</p>' : ("\n    <details>\n      <summary>Preparar voucher</summary>\n      <form class=\"cg-voucher-form\" style=\"display:grid;gap:.5rem;margin-top:.75rem\">\n        <label>Destinatario <input name=\"destinatario\" type=\"email\" maxlength=\"254\" value=\"" + String((esc(fila.destinatario))) + "\"></label>\n        <label>Asunto <input name=\"asunto\" maxlength=\"250\" value=\"" + String((esc(asunto.slice(0, 250)))) + "\"></label>\n        <label>Mensaje <textarea name=\"mensaje\" rows=\"4\" maxlength=\"10000\">" + String((esc(mensaje))) + "</textarea></label>\n        <fieldset>\n          <legend>" + String((pendienteAsistencia ? 'PAX planificados · Asistencia pendiente' : 'Asistencia real')) + " · <span data-total>" + String((esc(fila.pax ?? fila.plan?.total ?? '—'))) + "</span> PAX</legend>\n          <label>Estudiantes <input name=\"estudiantes\" type=\"number\" min=\"0\" step=\"1\" value=\"" + String((esc(fila.asistencia?.estudiantes ?? fila.borrador?.estudiantes ?? fila.plan?.estudiantes ?? ''))) + "\"></label>\n          <label>Adultos / profesores <input name=\"adultos\" type=\"number\" min=\"0\" step=\"1\" value=\"" + String((esc(fila.asistencia?.adultos ?? fila.borrador?.adultos ?? fila.plan?.adultos ?? ''))) + "\"></label>\n        </fieldset>\n        <label>Observaciones del PDF <textarea name=\"observaciones\" rows=\"3\" maxlength=\"600\">" + String((esc(fila.borrador?.observaciones ?? correo?.observaciones ?? ''))) + "</textarea></label>\n        <button type=\"button\" data-accion=\"generalVoucherAsistencia\">Guardar cambios</button>\n        <button type=\"button\" data-accion=\"generalVoucherZipGrupo\">Descargar todos los vouchers del grupo</button>\n        <button type=\"button\" data-accion=\"generalVoucherPdf\">Descargar PDF</button>\n        <button type=\"button\" data-accion=\"generalVoucherEnviar\">" + String((enviado ? 'Reenviar por SendGrid' : 'Enviar por SendGrid')) + "</button>\n        " + String((enviado ? '' : '<button type="button" data-accion="generalVoucherMarcar">Marcar como enviado manualmente</button>')) + "\n        <label>Correo de prueba <input name=\"prueba\" type=\"email\" maxlength=\"254\"></label>\n        <button type=\"button\" data-accion=\"generalVoucherPrueba\">TestMail</button>\n        <p role=\"status\"></p>\n      </form>\n    </details>"))) + "");
+  tarjeta.innerHTML = ("\n    <h3>" + String((esc(fila.grupo))) + "</h3>\n    <p>" + String((esc(['Vendedor: ' + (fila.vendedor || 'Sin informar'), fila.hora, fila.proveedor].filter(Boolean).join(' · ')))) + "</p>\n    <p data-envio><strong>" + String((esc(etiquetaEnvioVoucher(correo)))) + "</strong>\n      " + String((esc([correo?.destinatario, fechaEnvio].filter(Boolean).join(' · ')))) + "</p>\n    <details>\n      <summary>Historial de envíos</summary>\n      <div data-historial></div>\n    </details>\n    " + String((fila.ambiguo ? '<p>Hay dos actividades con el mismo nombre en este grupo y fecha. Revisa el itinerario para identificar el servicio.</p>' : ("\n    <details>\n      <summary>Preparar voucher</summary>\n      <form class=\"cg-voucher-form\" style=\"display:grid;gap:.5rem;margin-top:.75rem\">\n        <label>Destinatario <input name=\"destinatario\" type=\"email\" maxlength=\"254\" value=\"" + String((esc(fila.destinatario))) + "\"></label>\n        <label>Asunto <input name=\"asunto\" maxlength=\"250\" value=\"" + String((esc(asunto.slice(0, 250)))) + "\"></label>\n        <label>Mensaje <textarea name=\"mensaje\" rows=\"4\" maxlength=\"10000\">" + String((esc(mensaje))) + "</textarea></label>\n        <fieldset>\n          <legend>" + String((pendienteAsistencia ? 'PAX planificados · Asistencia pendiente' : 'Asistencia real')) + " · <span data-total>" + String((esc(fila.pax ?? fila.plan?.total ?? '—'))) + "</span> PAX</legend>\n          <label>Estudiantes <input name=\"estudiantes\" type=\"number\" min=\"0\" step=\"1\" value=\"" + String((esc(fila.asistencia?.estudiantes ?? fila.borrador?.estudiantes ?? fila.plan?.estudiantes ?? ''))) + "\"></label>\n          <label>Adultos / profesores <input name=\"adultos\" type=\"number\" min=\"0\" step=\"1\" value=\"" + String((esc(fila.asistencia?.adultos ?? fila.borrador?.adultos ?? fila.plan?.adultos ?? ''))) + "\"></label>\n        </fieldset>\n        <label>Observaciones del PDF <textarea name=\"observaciones\" rows=\"3\" maxlength=\"600\">" + String((esc(fila.borrador?.observaciones ?? correo?.observaciones ?? ''))) + "</textarea></label>\n        <button type=\"button\" data-accion=\"generalVoucherAsistencia\">Guardar cambios</button>\n        <button type=\"button\" data-accion=\"generalVoucherZipGrupo\">Descargar todos los vouchers del grupo</button>\n        <button type=\"button\" data-accion=\"generalVoucherPdf\">Descargar PDF</button>\n        <button type=\"button\" data-accion=\"generalVoucherEnviar\">" + String((enviado ? 'Reenviar por SendGrid' : 'Enviar por SendGrid')) + "</button>\n        " + String((enviado ? '' : '<button type="button" data-accion="generalVoucherMarcar">Marcar como enviado manualmente</button>')) + "\n        <label>Correo de prueba <input name=\"prueba\" type=\"email\" maxlength=\"254\"></label>\n        <button type=\"button\" data-accion=\"generalVoucherPrueba\">TestMail</button>\n        <p role=\"status\"></p>\n      </form>\n    </details>"))) + "");
 
   const datos = { ...filtros, grupoId: fila.grupoId, actividad: fila.actividad };
   const historial = tarjeta.querySelector('[data-historial]');
@@ -1234,6 +1242,7 @@ async function loadItinerary() {
       const datos = document.createElement('p');
       datos.textContent = [
         grupo.nombre,
+        'Vendedor: ' + (grupo.vendedor || 'Sin informar'),
         grupo.paxGrupo?.estudiantes != null && grupo.paxGrupo.estudiantes + ' estudiantes',
         grupo.paxGrupo?.adultos != null && grupo.paxGrupo.adultos + ' adultos',
         grupo.fechaInicio && 'Inicio ' + dmy(grupo.fechaInicio),
@@ -1917,7 +1926,7 @@ function mostrarHoy(vista,destino) {
         const detalle = document.createElement('ul');
         for (const {grupo,item,lugares} of filas.sort((a,b)=>a.grupo.nombre.localeCompare(b.grupo.nombre,'es'))) {
           const li = document.createElement('li');
-          li.textContent = [grupo.nombre,item.pax != null ? item.pax + ' pax programados' : 'Pax sin informar',
+          li.textContent = [grupo.nombre,'Vendedor: ' + (grupo.vendedor || 'Sin informar'),item.pax != null ? item.pax + ' pax programados' : 'Pax sin informar',
             item.estudiantes != null && item.estudiantes + ' estudiantes',
             item.adultos != null && item.adultos + ' adultos',
             item.paxReal != null && item.paxReal + ' pax reales',
@@ -2007,7 +2016,7 @@ function agruparContadorGeneral(grupos, desde, hasta, filtro) {
       }
       const dia = actividad.fechas.get(fecha);
       if (!dia.grupos.has(grupo.id)) {
-        dia.grupos.set(grupo.id, { nombre: grupo.nombre || grupo.id, totales: {} });
+        dia.grupos.set(grupo.id, { nombre: grupo.nombre || grupo.id, vendedor: grupo.vendedor, totales: {} });
       }
       actividad.grupos.add(grupo.id);
       acumularContadorGeneral(actividad.totales, item);
@@ -2060,7 +2069,7 @@ function pintarContadorGeneral(lista, actividades) {
       const tabla = document.createElement('table');
       tabla.style.cssText = 'width:100%;text-align:left;border-spacing:.5rem';
       const filaTitulos = tabla.createTHead().insertRow();
-      for (const texto of ['Grupo', 'PAX', 'Estudiantes', 'Adultos / profesores']) {
+      for (const texto of ['Grupo', 'Vendedor', 'PAX', 'Estudiantes', 'Adultos / profesores']) {
         const celda = document.createElement('th');
         celda.scope = 'col';
         celda.textContent = texto;
@@ -2073,6 +2082,7 @@ function pintarContadorGeneral(lista, actividades) {
         nombre.scope = 'row';
         nombre.textContent = grupo.nombre;
         fila.append(nombre);
+        fila.insertCell().textContent = grupo.vendedor || 'Sin informar';
         for (const campo of camposContadorGeneral) {
           fila.insertCell().textContent = cifraContadorGeneral(grupo.totales[campo]);
         }
@@ -2095,7 +2105,7 @@ function pintarCruceContador(panel, grupos, fechaA, actividadA, fechaB, activida
   titulo.textContent = actividadB ? 'Cruce de actividades' : 'Grupos en la fecha consultada';
   const tabla = document.createElement('table');
   const encabezado = tabla.createTHead().insertRow();
-  for (const nombre of ['Grupo','Coordinación','PAX del grupo','Actividad A · ' + dmy(fechaA),
+  for (const nombre of ['Grupo','Vendedor','Coordinación','PAX del grupo','Actividad A · ' + dmy(fechaA),
     ...(actividadB ? ['Actividad B · ' + dmy(fechaB),'Cruce'] : [])]) {
     const th = document.createElement('th');
     th.scope = 'col';
@@ -2122,7 +2132,7 @@ function pintarCruceContador(panel, grupos, fechaA, actividadA, fechaB, activida
     if (!a.presente && !a.asiste && !b?.presente && !b?.asiste) continue;
     const {estudiantes,adultos,total} = grupo.paxGrupo || {};
     const fila = cuerpo.insertRow();
-    const celdas = [grupo.nombre,grupo.coordinadores?.join(' / ') || 'Sin informar',
+    const celdas = [grupo.nombre,grupo.vendedor || 'Sin informar',grupo.coordinadores?.join(' / ') || 'Sin informar',
       (estudiantes ?? '—') + ' estudiantes · ' + (adultos ?? '—') + ' adultos · ' + (total ?? '—') + ' total',
       a.detalle];
     if (b) celdas.push(b.detalle,a.asiste && b.asiste ? 'Ambas' : a.asiste ? 'Solo A' : b.asiste ? 'Solo B' : 'Ninguna');
@@ -2235,7 +2245,7 @@ function mostrarBitacora(vista,destino) {
         const titulo = document.createElement('h4');
         titulo.textContent = ("" + String((dmy(fila.fecha))) + " · " + String((fila.grupo)) + " · " + String((fila.actividad)) + "");
         const autor = document.createElement('p');
-        autor.textContent = [fila.autor,fila.hora && new Date(fila.hora).toLocaleTimeString('es-CL',{timeZone:'America/Santiago'})].filter(Boolean).join(' · ');
+        autor.textContent = ['Vendedor: ' + (fila.vendedor || 'Sin informar'),fila.autor,fila.hora && new Date(fila.hora).toLocaleTimeString('es-CL',{timeZone:'America/Santiago'})].filter(Boolean).join(' · ');
         const nota = document.createElement('p');
         nota.textContent = fila.texto;
         tarjeta.append(titulo,autor,nota);
@@ -2264,9 +2274,9 @@ function mostrarBitacora(vista,destino) {
   estiloPanelActividad(form, lista);
   $('resultado').replaceChildren(form,estado,lista,mas);
   form.requestSubmit();
-  api('generalGrupos',{destino}).then(({grupos})=>{
+  api('generalGrupos',{destino,incluirVendedor:true}).then(({grupos})=>{
     if (vista !== generation) return;
-    for (const g of grupos) grupo.append(new Option(("" + String((g.fechaInicio ? 'Inicio '+dmy(g.fechaInicio) : 'Sin fecha de inicio')) + " · " + String((g.nombre)) + ""),g.id));
+    for (const g of grupos) grupo.append(new Option(("" + String((g.fechaInicio ? 'Inicio '+dmy(g.fechaInicio) : 'Sin fecha de inicio')) + " · " + String((g.nombre)) + " · Vendedor: " + (g.vendedor || "Sin informar")),g.id));
   }).catch(error=>{if(vista === generation) estado.textContent=error.message;});
 }
 const RT_DOCUMENTOS_PERFIL = [
