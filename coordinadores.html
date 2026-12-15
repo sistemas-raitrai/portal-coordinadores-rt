@@ -899,6 +899,22 @@
     }
 
   </style>
+
+<style>
+.rtCambioPendiente{border-left:4px solid #c89125!important;background:rgba(218,165,32,.09)!important}
+.rtCambioConfirmado{border-left:4px solid #329460!important}
+.rtCambioDetalle,.rtCambioAnulado{display:flex;align-items:center;gap:.5rem;padding:.45rem;font-size:.85rem}
+.rtCambioCheck{border:1px solid #bd8b25;color:#895d12;background:transparent;border-radius:50%;width:30px;height:30px;min-width:30px;font-size:20px;cursor:pointer;line-height:1}
+.rtCambioCheck.confirmado{color:#21834c;border-color:#21834c;opacity:1}.rtCambioTexto{overflow-wrap:anywhere}
+.rtDiaCambio{box-shadow:inset 0 0 0 2px #c89125}.rtDiaCambioN{color:#9b6810;font-weight:bold}
+.rtCambiosResumen,.rtActualizacionPendiente{padding:.55rem;border-radius:.5rem;background:rgba(218,165,32,.12);margin-bottom:.5rem}
+.rtCambioTitulo{font-weight:600}.rtVersionBanner{position:fixed;bottom:0;left:0;right:0;padding:12px;background:#fff3cd;color:#664d03;z-index:9999;text-align:center}
+.rtVersionOverlay{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:2147483647;display:grid;place-items:center;padding:1rem}
+.rtVersionOverlay[hidden],.rtVersionBanner[hidden],.rtCambiosResumen[hidden]{display:none!important}
+.rtVersionPanel{background:white;color:#182333;border-radius:14px;padding:1.5rem;max-width:420px;width:100%;box-sizing:border-box}
+.rtVersionPanel button{width:100%}.rtVersionBloqueada{overflow:hidden}
+</style>
+
 </head>
 <body>
   <div class="wrap">
@@ -953,7 +969,7 @@
   
   <script
     type="module"
-    src="./coordinadores.js?v=cierre-finanzas-20261209"
+    src="./coordinadores.js?v=2026121501"
   ></script>
 
   <script>
