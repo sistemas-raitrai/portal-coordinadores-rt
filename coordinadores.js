@@ -1,3 +1,5 @@
+import { instalarControlPortal } from './itinerario-tiempo-real.js?v=2026121501';
+import { filasDia, proyeccion } from './itinerario-cambios-core.js?v=2026121501';
 import { crearBotonSeguroMedico } from './seguro-medico-portal.js';
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 const RESULTADOS_PORTAL_COORDINADORES = false;
@@ -1361,9 +1363,33 @@ if (btnCerrarSesion) {
   });
 }
 
+let rtControlPortal = null;
+let rtDatosPendientes = null;
+let rtGeneracionGrupo = 0;
+function rtHayEdicionPortal(){
+  const modal=document.getElementById('modalBack');
+  if(modal && getComputedStyle(modal).display!=='none')return true;
+  if(document.querySelector('dialog[open]'))return true;
+  if(document.querySelector('.rtGuardarActividad:disabled'))return true;
+  for(const x of document.querySelectorAll('.rtComentarioActividad,.rtAsistenciaActividad')){
+    if(x.classList.contains('rtComentarioActividad') ? x.value.trim()!=='' : x.value!==x.defaultValue)return true;
+  }
+  const foco=document.activeElement;
+  return !!(foco?.matches('textarea,input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=search])') && foco.value!==foco.defaultValue);
+}
+function rtAplicarDatosPendientes(){
+  if(!rtDatosPendientes||rtHayEdicionPortal())return;
+  const job=rtDatosPendientes;rtDatosPendientes=null;job();
+}
 onAuthStateChanged(auth, async (user) => {
   if (!user){ location.href='index.html'; return; }
   state.user = user;
+  if(!rtControlPortal){
+    rtControlPortal=instalarControlPortal({db,auth,hayEdicion:rtHayEdicionPortal});
+    rtControlPortal.comenzarVersion();
+    document.addEventListener('focusout',()=>setTimeout(rtAplicarDatosPendientes,150),true);
+    setInterval(rtAplicarDatosPendientes,1500); // sin lecturas de red
+  }
   state.is = STAFF_EMAILS.has((user.email||'').toLowerCase());
 
   const coords = await loadCoordinadores(); state.coordinadores = coords;
@@ -1908,13 +1934,9 @@ async function ensureGrupoDetalleLoaded(
         ),
 
       itinerario:
-        Object.keys(
-          itinerarioResumen
-        ).length
-          ? itinerarioResumen
-          : normalizeItinerario(
-              raw.itinerario || {}
-            ),
+        Object.prototype.hasOwnProperty.call(raw,'itinerario')
+          ? normalizeItinerario(raw.itinerario || {})
+          : itinerarioResumen,
 
       asistencias:
         raw.asistencias || {},
@@ -6897,7 +6919,9 @@ async function renderOneGroup(
     return;
   }
 
-  cont.innerHTML = '';
+  const rtGeneracion=++rtGeneracionGrupo;
+  rtControlPortal?.detenerGrupo();
+  rtDatosPendientes=null;
 
   if (!g) {
     cont.innerHTML =
@@ -6915,6 +6939,8 @@ async function renderOneGroup(
       g
     );
 
+  if(rtGeneracion!==rtGeneracionGrupo)return;
+  cont.innerHTML='';
   reemplazarGrupoEnEstado(g);
   localStorage.setItem('rt_last_group', g.id);
 
@@ -7389,8 +7415,35 @@ async function renderOneGroup(
   
   },180); };
 
-ensurePrintDOM();
-await preparePrintForGroup(g);
+ensurePrintDOM(); // el PDF se prepara solamente al solicitar imprimir.
+if(rtGeneracion===rtGeneracionGrupo && paneItin.isConnected){
+  rtControlPortal?.vincular({
+    grupo:g,pane:paneItin,tab:btnItin,
+    onDatos:raw=>{
+      const aplicar=()=>{
+        if(rtGeneracion!==rtGeneracionGrupo||!paneItin.isConnected)return;
+        const anteriorInicio=g.fechaInicio,anteriorFin=g.fechaFin;
+        g.itinerario=normalizeItinerario(raw.itinerario||{});
+        g.fechaInicio=toISO(raw.fechaInicio||g.fechaInicio);
+        g.fechaFin=toISO(raw.fechaFin||g.fechaFin);
+        reemplazarGrupoEnEstado(g);
+        state.cache.gruposDetalle.set(g.id,g);
+        const dia=localStorage.getItem('rt_last_date_'+g.id)||preferDate;
+        if(anteriorInicio!==g.fechaInicio||anteriorFin!==g.fechaFin||!paneItin.rtActualizarDia||state.groupQ){
+          renderItinerario(g,paneItin,dia);
+        }else paneItin.rtActualizarDia();
+        paneItin.querySelector('.rtActualizacionPendiente')?.remove();
+      };
+      if(rtHayEdicionPortal()){
+        rtDatosPendientes=aplicar;
+        if(!paneItin.querySelector('.rtActualizacionPendiente')){
+          const msg=document.createElement('div');msg.className='rtActualizacionPendiente';
+          msg.textContent='Hay cambios nuevos. Guarda o cierra el registro para verlos.';paneItin.prepend(msg);
+        }
+      }else {rtDatosPendientes=null;aplicar();}
+    }
+  });
+}
 }
 
 async function renderViajeHistory(g, box){
@@ -9261,6 +9314,7 @@ async function guardarRegistroActividad({
       await window.renderGlobalAlertsV2();
     }
 
+    if(inputAsistencia)inputAsistencia.defaultValue=inputAsistencia.value;
     actualizarResumenRegistroActividad(
       tarjeta,
       grupo,
@@ -9406,6 +9460,7 @@ async function alternarRegistroActividadOperativa({
 }
 
 function renderItinerario(g, pane, preferDate) {
+  pane.rtActualizarDia=null;
   pane.replaceChildren();
 
   const itinerario = g?.itinerario || {};
@@ -9441,12 +9496,17 @@ function renderItinerario(g, pane, preferDate) {
   const panelActividades = document.createElement('div');
   pane.append(barra, panelActividades);
 
-  function mostrarDia(fecha) {
-    const actividades = document.createElement('div');
-    actividades.className = 'acts';
-    panelActividades.replaceChildren(actividades);
-    void renderActs(g, fecha, actividades);
+  let fechaMostrada='';
+  function mostrarDia(fecha, conservar=false) {
+    let actividades=conservar&&fechaMostrada===fecha?panelActividades.firstElementChild:null;
+    if(!actividades){
+      actividades=document.createElement('div');actividades.className='acts';
+      panelActividades.replaceChildren(actividades);
+    }
+    fechaMostrada=fecha;
+    void renderActs(g,fecha,actividades,conservar).then(()=>rtControlPortal?.pintar());
   }
+  pane.rtActualizarDia=()=>mostrarDia(fechaMostrada,true);
 
   const clave = `rt_last_date_${g.id}`;
   const inicial = [preferDate, localStorage.getItem(clave), toISO(new Date())]
@@ -9487,6 +9547,7 @@ function renderItinerario(g, pane, preferDate) {
     barra.append(boton);
   }
 
+  localStorage.setItem(clave,inicial);
   mostrarDia(inicial);
   return countItinHits(g, qNorm);
 }
@@ -9494,9 +9555,14 @@ function renderItinerario(g, pane, preferDate) {
 async function renderActs(
   grupo,
   fechaISO,
-  cont
+  contenedor,
+  conservar=false
 ) {
-  cont.innerHTML = '';
+  const generacion=(contenedor.rtGeneracion||0)+1;contenedor.rtGeneracion=generacion;
+  const existentes=new Map();
+  if(conservar)for(const card of contenedor.querySelectorAll('.rtTarjetaActividad[data-rt-clave]'))existentes.set(card.dataset.rtClave,card);
+  const cont=document.createDocumentFragment();
+  const commit=()=>{if(contenedor.rtGeneracion===generacion)contenedor.replaceChildren(cont);};
 
   /*
    * Banner de alojamiento y último día.
@@ -9554,6 +9620,7 @@ async function renderActs(
     );
   }
 
+  if(contenedor.rtGeneracion!==generacion)return;
   const busqueda = norm(
     state.groupQ ||
     ''
@@ -9579,6 +9646,8 @@ async function renderActs(
    * Ya no se elimina DESAYUNO HOTEL.
    * Todas las actividades del itinerario se muestran.
    */
+  const filasActuales=filasDia(fechaISO,actividades);
+  const claves=new Map(actividades.map((act,i)=>[act,filasActuales[i]?.clave]));
   actividades = actividades
     .slice()
     .sort(compararHorarioItinerario);
@@ -9595,8 +9664,7 @@ async function renderActs(
   }
 
   if (!actividades.length) {
-    cont.insertAdjacentHTML('beforeend', '<div class="muted">SIN ACTIVIDADES PARA ESTE DÍA.</div>');
-
+    const vacio=document.createElement('div');vacio.className='muted';vacio.textContent='SIN ACTIVIDADES PARA ESTE DÍA.';cont.append(vacio);commit();
     return;
   }
 
@@ -9605,6 +9673,9 @@ async function renderActs(
    * Después cada una resuelve su servicio en segundo plano.
    */
   for (const act of actividades) {
+    const claveRT=claves.get(act);
+    const previa=existentes.get(claveRT);
+    if(previa){cont.append(previa);continue;}
     const actName = String(
       act?.actividad ||
       'ACTIVIDAD'
@@ -9632,6 +9703,7 @@ async function renderActs(
 
     tarjeta.dataset.actKey =
       actKey;
+    if(claveRT)tarjeta.dataset.rtClave=claveRT;
 
     const horario = horarioItinerario(act);
 
@@ -10151,6 +10223,7 @@ async function renderActs(
         };
     })();
   }
+  commit();
 }
 
 async function loadBitacora(grupoId, fechaISO, actKey, wrap){
