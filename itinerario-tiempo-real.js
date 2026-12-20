@@ -55,18 +55,46 @@ export function instalarControlPortal({db,auth,hayEdicion}) {
       if(n){const x=viejo||el('span','','rtDiaCambioN');x.textContent=String(n);if(!viejo)b.append(x);}else viejo?.remove();
     }
     let lista=pane.querySelector('.rtCambiosResumen');
-    const sig=JSON.stringify([a.cambios,a.uid,a.staff,a.error]);
+    const sig=JSON.stringify([a.cambios,a.uid,a.staff,a.error,a.total]);
     if(!lista||lista.dataset.firma!==sig){
       if(!lista){lista=el('div','','rtCambiosResumen');pane.prepend(lista);}
+      const desplegado=!!lista.querySelector('details.rtHistorialCambios')?.open;
       lista.dataset.firma=sig;lista.replaceChildren();
       if(a.error)lista.append(el('div','Control de cambios: '+a.error,'muted'));
-      if(a.total>list.length)lista.append(el('div','Se muestran los cambios recientes; el historial completo está en backend.','muted'));
-      if(pendientes.length)lista.append(el('div',pendientes.length+' cambio(s) pendiente(s) de revisión','rtCambioTitulo'));
-      // Las cancelaciones o fechas fuera del rango siguen visibles aunque no exista tarjeta.
-      for(const c of list.filter(c=>!c.despues||!pane.querySelector('[data-fecha="'+(c.despues?.fecha||'')+'"]'))){
-        if(c.confirmaciones?.[uid]&&!a.staff)continue;
-        const x=el('div','','rtCambioAnulado');x.append(el('strong',(c.despues||c.antes).p.actividad+' · '+(c.despues||c.antes).fecha),el('div',descripcionCambio(c),'muted'));
-        x.prepend(control(c,a));lista.append(x);
+      if(list.length){
+        const historial=el('details','','rtHistorialCambios');
+        historial.open=desplegado;
+        const titulo=pendientes.length
+          ? pendientes.length+' cambio(s) pendiente(s) · Ver detalle'
+          : 'Historial de cambios ('+list.length+') · Ver detalle';
+        historial.append(el('summary',titulo,'rtCambioTitulo'));
+        if(a.total>list.length)historial.append(el('div','Se muestran los cambios recientes; el historial completo está en backend.','muted'));
+        const confirmados=list.filter(c=>!!c.confirmaciones?.[uid]);
+        // Mantener todas las modificaciones disponibles, aun si ya se confirmaron
+        // o la actividad dejó de aparecer en la agenda.
+        for(const [nombre,items] of [['Pendientes de revisión',pendientes],['Confirmados',confirmados]]){
+          if(!items.length)continue;
+          historial.append(el('h4',nombre));
+          for(const c of items){
+            const fila=c.despues||c.antes;
+            const x=el('div','','rtCambioAnulado');
+            x.append(control(c,a),el('strong',(fila?.p?.actividad||'Actividad')+' · '+(fila?.fecha||'')));
+            if(c.tipo==='NUEVA'||c.tipo==='CANCELADA'){
+              const horarios=[fila?.p?.horaInicio,fila?.p?.horaFin].filter(Boolean).join(' – ');
+              x.append(el('div',(c.tipo==='NUEVA'?'Nueva actividad':'Actividad cancelada')+(horarios?' · '+horarios:''),'muted'));
+            }else if(c.antes&&c.despues){
+              if(c.antes.fecha!==c.despues.fecha)x.append(detalleCampo('Fecha',c.antes.fecha,c.despues.fecha));
+              for(const k of CAMPOS){
+                const antes=c.antes.p?.[k], despues=c.despues.p?.[k];
+                if(antes!==despues)x.append(detalleCampo(label[k]||k,antes,despues));
+              }
+            }else x.append(el('div','Actividad modificada','muted'));
+            historial.append(x);
+          }
+        }
+        lista.append(historial);
+      }else if(a.total>0){
+        lista.append(el('div','El historial completo está disponible en backend.','muted'));
       }
       lista.hidden=!lista.childElementCount;
     }
@@ -79,12 +107,24 @@ export function instalarControlPortal({db,auth,hayEdicion}) {
       card.classList.toggle('rtCambioPendiente',!confirmado);
       card.classList.toggle('rtCambioConfirmado',confirmado);
       const firma=JSON.stringify([c.id,c.confirmaciones,a.staff]);
-      if(viejo?.dataset.firma===firma)continue;
-      viejo?.remove();marca?.remove();
-      const detalle=el('div','','rtCambioDetalle');detalle.dataset.firma=firma;
-      const boton=control(c,a);boton.classList.add('rtCambioMarca');detalle.append(el('span',descripcionCambio(c),'rtCambioTexto'));
-      const header=card.querySelector('.rtEncabezadoActividad');header?.prepend(boton);header?.insertAdjacentElement('afterend',detalle);
+      // No mostrar horarios históricos en las tarjetas de trabajo.
+      // El detalle vive únicamente en el resumen desplegable.
+      viejo?.remove();
+      if(marca?.dataset.firma===firma)continue;
+      marca?.remove();
+      const boton=control(c,a);boton.classList.add('rtCambioMarca');boton.dataset.firma=firma;
+      const header=card.querySelector('.rtEncabezadoActividad');header?.prepend(boton);
     }
+  }
+  function detalleCampo(nombre,antes,despues){
+    const bloque=el('div','','rtHistorialCampo');
+    bloque.style.cssText='margin:.4rem 0 .25rem;overflow-wrap:anywhere';
+    bloque.append(el('strong',nombre));
+    const anterior=el('div','Antes: '+(antes||'Sin definir'),'muted');
+    const actual=el('div','Ahora: '+(despues||'Sin definir'));
+    anterior.style.textDecoration='line-through';
+    actual.style.fontWeight='600';
+    bloque.append(anterior,actual);return bloque;
   }
   function control(c,a){
     const ack=c.confirmaciones?.[a.uid], btn=el('button',ack?'✓':'○','rtCambioCheck');
