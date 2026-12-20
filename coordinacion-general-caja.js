@@ -30,7 +30,7 @@ const dinero = (monto, moneda) => new Intl.NumberFormat('es-CL', {style:'currenc
 const normal = valor => String(valor ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 const MONEDAS = ['CLP','ARS','BRL','USD'];
 const FONDOS = [['proveedores','Pago a proveedores'],['coordinacion','Gastos de coordinación'],['entretencion','Entretención']];
-const nombreFondo = clave => FONDOS.find(([id]) => id === String(clave).split(':')[0])?.[1] || 'Saldo anterior';
+const nombreFondo = clave => FONDOS.find(([id]) => id === String(clave).split(':')[0])?.[1] || 'Saldo disponible sin asignar';
 const fechaCaja = fecha => {
   const partes = String(fecha ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   return partes ? partes[0] : '';
@@ -87,6 +87,10 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const mostrarSaldos = saldos => Object.entries(saldos || {})
       .map(([moneda,monto]) => importeCaja(monto,moneda)).join('\n') || 'Sin dinero registrado.';
     const saldoAnterior = Object.values(caja.saldoAnterior || {}).some(monto => monto > 0);
+    const tieneMovimientosSinAsignar = caja.movimientos.some(mov => !mov.fondo ||
+      (['entrega','pago_delegado'].includes(mov.tipo) && mov.receptorId === caja.id) ||
+      (mov.tipo === 'devolucion' && mov.emisorId === caja.id)) ||
+      caja.pagos.some(pago => pago.generalId !== pago.responsableId && pago.responsableId === caja.id);
     const saldos = nodo('div');
     saldos.className = 'cg-caja-saldos';
     const saldoGlobal = nodo('article');
@@ -96,9 +100,9 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     if (filtrarFondos) saldos.append(saldoGlobal);
     const tarjetas = filtrarFondos
       ? [...FONDOS.map(([id,titulo]) => [id, titulo,
-          caja.saldosPorFondo[id]]), ...(saldoAnterior ? [['anterior','Saldo anterior',caja.saldoAnterior]] : [])]
+          caja.saldosPorFondo[id]]), ...((saldoAnterior || tieneMovimientosSinAsignar) ? [['anterior','Saldo disponible sin asignar',caja.saldoAnterior]] : [])]
       : [['','Dinero disponible',caja.saldos]];
-    const claveVista = 'raitrai-caja-fondos:' + (caja.id || '');
+    const claveVista = 'raitrai-caja-fondos-v2:' + (caja.id || '');
     let seleccion = fondosVisibles;
     if (seleccion == null && filtrarFondos) {
       try { seleccion = JSON.parse(localStorage.getItem(claveVista)); } catch {}
@@ -133,6 +137,10 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         encabezado.append(interruptor);
       }
       tarjeta.append(encabezado,nodo('p',mostrarSaldos(valores)));
+      if (id === 'anterior' && caja.pagos.some(pago => pago.estado === 'pendiente' &&
+          pago.generalId !== pago.responsableId && pago.responsableId === caja.id)) {
+        tarjeta.append(nodo('small','Incluye dinero recibido para pagos delegados pendientes.'));
+      }
       fondosCaja.append(tarjeta);
     }
     saldos.append(fondosCaja);
@@ -370,9 +378,9 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         const opcionesFondo = tipo === 'gasto' ? FONDOS.filter(([id]) => id === 'coordinacion' || id === 'entretencion')
           : FONDOS;
         const fondo = select([...opcionesFondo,
-          ...(saldoAnterior && ['gasto','pago','entrega'].includes(tipo) ? [['','Saldo anterior']] : [])]);
+          ...(saldoAnterior && ['gasto','pago','entrega','cambio'].includes(tipo) ? [['','Saldo disponible sin asignar']] : [])]);
         if (tipo === 'pago') fondo.value = 'proveedores';
-        const fondoRecibido = select(opcionesFondo);
+        const fondoRecibido = select([...opcionesFondo, ...(tipo === 'cambio' ? [['','Saldo disponible sin asignar']] : [])]);
         const datos = requierePersona || registrarOrigen ? await pedirCatalogo() : null;
         if (!vigente()) return;
         const moneda = select((entrega ? [entrega.moneda] : MONEDAS).map(x=>[x,x]));
@@ -534,6 +542,23 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     const iniciados = new Map(caja.movimientos
       .filter(mov => mov.tipo === 'pago_iniciado' && mov.pagoId && !mov.archivado)
       .map(mov => [mov.pagoId,mov]));
+    const pagosPorId = new Map(caja.pagos.map(pago => [pago.id,pago]));
+    const ejecutadosPorPago = new Map(caja.movimientos.filter(mov => mov.tipo === 'pago_ejecutado' &&
+      mov.pagoId && !mov.archivado).map(mov => [mov.pagoId,mov]));
+    const esDelegado = pago => Boolean(pago && pago.generalId !== pago.responsableId);
+    const nombreResponsable = pago => pago.responsableId === caja.id ? 'Tú' :
+      pago.responsableNombre || 'Coordinador responsable';
+    const nombreEmisor = pago => pago.generalId === caja.id ? 'Tú' :
+      pago.generalNombre || 'Coordinador que entregó';
+    const fondoPago = pago => esDelegado(pago) && pago.responsableId === caja.id
+      ? '' : pago.fondo ?? iniciados.get(pago.id)?.fondo ?? 'proveedores';
+    function fondoMovimiento(mov) {
+      if (['entrega','pago_delegado'].includes(mov.tipo) && mov.receptorId === caja.id) return '';
+      if (mov.tipo === 'devolucion' && mov.emisorId === caja.id) return '';
+      const pago = pagosPorId.get(mov.pagoId);
+      if (mov.tipo === 'pago_ejecutado' && esDelegado(pago) && mov.emisorId === caja.id) return '';
+      return mov.fondo ?? iniciados.get(mov.pagoId)?.fondo;
+    }
     const pagosPendientes = caja.pagos.filter(pago => pago.estado === 'pendiente');
     const pagosVinculados = new Set([
       ...pagosPendientes.map(pago => pago.id),
@@ -544,7 +569,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       pendientes.replaceChildren(resumenPendientes);
       pendientes.hidden = true;
       for (const pago of pagosPendientes.filter(pago =>
-        coincideFiltro(pago) && coincideFondo(pago.fondo ?? iniciados.get(pago.id)?.fondo ?? 'proveedores'))) {
+        coincideFiltro(pago) && coincideFondo(fondoPago(pago)))) {
         const tarjeta = nodo('article');
         
         const nombreProveedor = String(
@@ -579,12 +604,18 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           tarjeta.append(asunto);
         }
         
-        const estadoPago = nodo('small', 'Pago pendiente · Pago a proveedores');
+        const estadoPago = nodo('small', esDelegado(pago)
+          ? 'Pago delegado · Pendiente de ejecución' : 'Pago pendiente · Pago a proveedores');
         
         estadoPago.style.cssText =
           'color:#735200;font-weight:600;';
         
         tarjeta.append(estadoPago);
+        if (esDelegado(pago)) {
+          tarjeta.append(nodo('p','Responsable: ' + nombreResponsable(pago)),
+            nodo('small','Entregado por: ' + nombreEmisor(pago)));
+          if (pago.responsableId !== caja.id) tarjeta.append(nodo('small','La confirmación corresponde a quien recibió el dinero.'));
+        }
         const inicio = iniciados.get(pago.id);
         if (fechaCaja(inicio?.fecha)) tarjeta.append(nodo('small','Iniciado el ' + fechaVisible(inicio.fecha)));
         if (pago.responsableId === caja.id) tarjeta.append(boton('Ingresar monto final y subir comprobantes',()=>{
@@ -621,9 +652,19 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           monedaProveedor.addEventListener('change',configurarProveedor);
           configurarProveedor();
           const forma = select(['EFECTIVO','TRANSFERENCIA','TARJETA','Envío Global66','OTRO'].map(x=>[x,x]));
+          const remanente = nodo('p');
+          function actualizarRemanente() {
+            const salida = Number(monedaProveedor.value !== pago.moneda ? monto.value : montoProveedor.value);
+            const dif = Number(pago.monto) - salida;
+            remanente.textContent = esDelegado(pago) && salida > 0 && dif >= 0
+              ? 'Remanente de la entrega que queda en tu caja: ' + dinero(dif,pago.moneda) : '';
+          }
+          for (const el of [monedaProveedor,montoProveedor,monto]) el.addEventListener('input',actualizarRemanente);
+          monedaProveedor.addEventListener('change',actualizarRemanente);
+          actualizarRemanente();
           guardarFormulario([campo('Moneda del pago al proveedor',monedaProveedor),
             campo('Monto pagado al proveedor',montoProveedor),campo('Comprobante del proveedor',comprobante),
-            cargo,respaldoBanco,campo('Forma de pago',forma)], 'Confirmar pago', async id => {
+            cargo,respaldoBanco,remanente,campo('Forma de pago',forma)], 'Confirmar pago', async id => {
             await api('generalCajaConfirmarPago',{id,pagoId:pago.id,monto:monto.required ? monto.value : montoProveedor.value,
               monedaProveedor:monedaProveedor.value,montoProveedor:montoProveedor.value,formaPago:forma.value,
               archivo:await archivoBase64(comprobante.files[0]),
@@ -667,7 +708,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
 
       const movimientosBase = caja.movimientos
         .filter(coincideFiltro)
-        .filter(mov => coincideFondo(mov.fondo ?? iniciados.get(mov.pagoId)?.fondo) ||
+        .filter(mov => coincideFondo(fondoMovimiento(mov)) ||
           (mov.tipo === 'cambio' && mov.fondoRecibido != null && coincideFondo(mov.fondoRecibido)))
         .filter(mov => mov.tipo !== 'pago_iniciado' || mov.archivado || !mov.pagoId || !pagosVinculados.has(mov.pagoId))
         .sort((a,b) => fechaCaja(b.fecha).localeCompare(fechaCaja(a.fecha)));
@@ -683,9 +724,9 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           (verEgresos && (sentido === 'egreso' || mov.tipo === 'pago_ejecutado'));
       });
       const recibidoPorFondo = new Map();
-      const abonos = movimientos.filter(mov => mov.tipo === 'abono' && !mov.archivado && sentidoMovimiento(mov) === 'ingreso');
+      const abonos = movimientos.filter(mov => ['abono','entrega','pago_delegado'].includes(mov.tipo) && !mov.archivado && sentidoMovimiento(mov) === 'ingreso');
       for (const mov of abonos) {
-        const fondo = nombreFondo(mov.fondo);
+        const fondo = nombreFondo(fondoMovimiento(mov));
         if (!recibidoPorFondo.has(fondo)) recibidoPorFondo.set(fondo,new Map());
         acumularCaja(recibidoPorFondo.get(fondo),mov.moneda,mov.monto);
       }
@@ -703,7 +744,10 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       for (const mov of abonos) {
         const abono = nodo('article', fechaVisible(mov.fecha) + ' · ' + (mov.destino || 'Sin destino asignado') + ' · ' + (mov.concepto || 'Abono recibido') + ' · ');
         abono.append(importeConFlecha(mov.monto,mov.moneda,'ingreso'));
+        const pago = pagosPorId.get(mov.pagoId);
         if (mov.entregadoPor?.nombre) abono.append(nodo('p','Entregado por ' + mov.entregadoPor.nombre));
+        else if (esDelegado(pago)) abono.append(nodo('p','Entregado por ' + nombreEmisor(pago) + ' · Pago delegado'));
+        else if (mov.tipo === 'entrega') abono.append(nodo('p','Traspaso de otro coordinador'));
         if (mov.comprobante) abono.append(botonComprobante(mov,'principal','Ver comprobante'));
         recibidoCaja.append(abono);
       }
@@ -764,9 +808,7 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
     
       const resumen = nodo('summary');
       const tipo = etiquetaMovimiento[mov.tipo] || mov.tipo;
-      const fondo = nombreFondo(
-        mov.fondo ?? iniciados.get(mov.pagoId)?.fondo
-      );
+      const fondo = nombreFondo(fondoMovimiento(mov));
     
       // Identificar pagos a proveedores
       const esPagoProveedor = [
@@ -838,10 +880,11 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
           tipo + ' · ' + fondo + ' · ' + (mov.destino || 'Sin destino asignado') +
           (mov.archivado ? ' · Archivado' : '') +
           (
-            mov.tipo === 'pago_delegado' &&
-            pagoVinculado?.estado === 'cancelado'
-              ? ' · Pago eliminado'
-              : ''
+            mov.tipo === 'pago_delegado'
+              ? (pagoVinculado?.estado === 'cancelado' ? ' · Pago cancelado'
+                : pagoVinculado?.estado === 'pagado' ? ' · Pagado' : ' · Pendiente de ejecución')
+              : mov.tipo === 'pago_ejecutado' && esDelegado(pagoVinculado) && mov.emisorId !== caja.id
+                ? ' · Respaldo, sin nuevo egreso' : ''
           )
         )
       );
@@ -854,6 +897,27 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
         nodo('p', fechaVisible(mov.fecha))
       );
     
+      if (esDelegado(pagoVinculado)) {
+        tarjeta.append(nodo('p','Entregado por: ' + nombreEmisor(pagoVinculado)),
+          nodo('p','Responsable: ' + nombreResponsable(pagoVinculado)));
+        if (mov.tipo === 'pago_delegado') {
+          const ejecutado = ejecutadosPorPago.get(mov.pagoId);
+          if (pagoVinculado.estado === 'pagado') {
+            const pagado = Number(pagoVinculado.pagado || 0);
+            const factor = mov.moneda === 'CLP' ? 1 : 100;
+            const devuelto = Number(mov.unidadesDevueltas || 0) / factor;
+            const disponibleEntrega = Math.max(0,(Number(mov.unidades) - Number(pagoVinculado.unidadesPagadas || 0) - Number(mov.unidadesDevueltas || 0))/factor);
+            tarjeta.append(nodo('p','Desembolso real: ' + dinero(pagado,mov.moneda)));
+            if (ejecutado?.monedaProveedor && ejecutado.monedaProveedor !== mov.moneda) {
+              tarjeta.append(nodo('p','Pago al proveedor: ' + dinero(ejecutado.montoProveedor,ejecutado.monedaProveedor)));
+            }
+            if (devuelto > 0) tarjeta.append(nodo('p','Devuelto: ' + dinero(devuelto,mov.moneda)));
+            tarjeta.append(nodo('p','Remanente de entrega sin devolver: ' + dinero(disponibleEntrega,mov.moneda)),
+              nodo('small','El remanente pudo utilizarse después; consulta el saldo actual del receptor.'));
+            if (ejecutado?.comprobante) tarjeta.append(botonComprobante(ejecutado,'principal','Ver comprobante del proveedor'));
+          }
+        }
+      }
       if (mov.grupos?.length) {
         tarjeta.append(
           nodo(
