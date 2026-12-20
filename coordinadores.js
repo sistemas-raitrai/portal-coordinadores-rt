@@ -1,9 +1,9 @@
-import { instalarControlPortal } from './itinerario-tiempo-real.js?v=2026121501';
+import { instalarControlPortal } from './itinerario-tiempo-real.js?v=20261219-resumen2';
 import { filasDia, proyeccion } from './itinerario-cambios-core.js?v=2026121501';
 import { crearBotonSeguroMedico } from './seguro-medico-portal.js';
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 const RESULTADOS_PORTAL_COORDINADORES = false;
-import { mostrarCaja } from './coordinacion-general-caja.js';
+import { mostrarCaja } from './coordinacion-general-caja.js?v=20261219-delegados-v2';
 /* COORDINADORES.JS — PORTAL COORDINADORES RT */
 
 import { app, db, auth, storage } from './firebase-init-portal.js';
@@ -2416,7 +2416,7 @@ async function loadGruposForCoordinador(
         <div class="rtPerfilPanel" id="rtPerfilSinViajes"></div>
       `;
 
-      // agregarBotonFondosPersonales(cont);
+      agregarBotonFondosPersonales(cont);
       const panel = cont.querySelector('#rtPerfilSinViajes');
       cont.querySelector('#rtAbrirPerfilSinViajes').onclick = () =>
         renderPerfilPortal(panel);
@@ -6863,6 +6863,7 @@ async function renderPerfilPortal(panel) {
     const titulo = document.createElement('h3');
     titulo.textContent = 'Mi perfil';
     panel.append(titulo, crearFormularioDatosPerfil(perfil));
+    agregarBotonFondosPersonales(panel);
 
     const documentos = document.createElement('h3');
     documentos.textContent = 'Foto y documentos';
@@ -14392,6 +14393,7 @@ async function renderFinanzas(g, pane){
   
   // 4) ¿Quedan gastos PENDIENTES? (bloquea cierre)
   const wrap=document.createElement('div'); wrap.style.cssText='display:grid;gap:.8rem'; pane.innerHTML=''; pane.appendChild(wrap);
+  agregarBotonFondosPersonales(wrap);
 
   // RESUMEN
   const resum=document.createElement('div'); resum.className='act';
@@ -15071,6 +15073,7 @@ async function renderFinanzas(g, pane){
     // Deshabilita todos los inputs/select/textarea/button del modal de finanzas
     // (permite que los enlaces "VER" sigan funcionando)
     pane.querySelectorAll('input, select, textarea, button').forEach(el => {
+      if (el.matches('[data-rt-fondos-personales]')) return;
       el.disabled = true;
       el.classList.add('disabled');
     });
@@ -15087,7 +15090,6 @@ async function renderFinanzas(g, pane){
     }
   });
 
-  // agregarBotonFondosPersonales(pane);
   const hitsAb = qNorm ? abonos.filter(a => norm([a.asunto,a.comentarios,a.medio,String(a.valor||0)].join(' ')).includes(qNorm)).length : 0;
   return hitsAb + (ghits||0);
 }
@@ -15738,19 +15740,29 @@ async function purgeGastosForGroup(grupoId){
 }
 
 function agregarBotonFondosPersonales(pane) {
+  // Caja pertenece a la sesión autenticada, no al grupo que está en pantalla.
+  // No abrir la caja de un tercero desde el selector de vista de STAFF.
+  if (!pane || state.is || !auth.currentUser || pane.querySelector('[data-rt-fondos-personales]')) return;
   const boton = document.createElement('button');
   boton.type = 'button';
   boton.className = 'btn sec';
+  boton.dataset.rtFondosPersonales = '1';
   boton.textContent = 'Fondos recibidos y pagos delegados';
   boton.addEventListener('click', () => {
     const dialogo = document.createElement('dialog');
     dialogo.style.cssText = 'width:min(100% - 2rem, 42rem);max-height:90dvh;overflow:auto';
     const cerrar = document.createElement('button');
     cerrar.type = 'button';
+    cerrar.className = 'btn sec';
     cerrar.textContent = 'Cerrar';
     cerrar.addEventListener('click', () => dialogo.close());
+    const titulo = document.createElement('h3');
+    titulo.textContent = 'Fondos recibidos y pagos delegados';
+    const aviso = document.createElement('p');
+    aviso.className = 'muted';
+    aviso.textContent = 'Esta caja es personal y está separada de la rendición del viaje.';
     const contenido = document.createElement('section');
-    dialogo.append(cerrar, contenido);
+    dialogo.append(cerrar, titulo, aviso, contenido);
     dialogo.addEventListener('close', () => dialogo.remove(), { once:true });
     document.body.append(dialogo);
     dialogo.showModal();
