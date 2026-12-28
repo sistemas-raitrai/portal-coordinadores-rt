@@ -1,7 +1,7 @@
 import { crearBotonSeguroMedico } from './seguro-medico-portal.js';
 import { mostrarResultadosEncuesta } from './resultados-encuesta-portal.js';
 import { abrirManifiestoGeneral } from './coordinacion-general-manifiesto.js?v=1';
-import { mostrarCaja } from './coordinacion-general-caja.js?v=20261219-delegados-v2';
+import { mostrarCaja } from './coordinacion-general-caja.js?v=20261228-auditoria-v2';
 import { auth, db } from './firebase-init-portal.js';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-auth.js';
 
@@ -1490,7 +1490,50 @@ async function cargarVistaGeneral() {
   }
 }
 
+// Enlace exportado a Excel: requiere sesión activa y usa la autorización existente de Caja.
+let limpiarVisorAuditoria = () => {};
+async function verComprobanteAuditoria(usuario,request){
+  const parametros = new URLSearchParams(location.search);
+  const movimientoId = parametros.get('comprobanteCaja');
+  if (!movimientoId) return false;
+  const responsable = parametros.get('responsableCaja') || '';
+  const destino = parametros.get('destinoCaja') || '';
+  const clase = parametros.get('claseCaja') === 'bancario' ? 'bancario' : 'proveedor';
+  const valido = x => typeof x === 'string' && x.length > 0 && x.length <= 150 && !x.includes('/') && x !== '.' && x !== '..';
+  const portal = $('portal'),visor=document.createElement('section');
+  visor.style.cssText='max-width:900px;margin:1rem auto;padding:1rem;border:1px solid #ddd8e8;border-radius:12px;background:#fff;color:#25264a;overflow:auto';
+  const encabezado=document.createElement('h2');encabezado.textContent='Comprobante de Caja';
+  const estado=document.createElement('p');estado.setAttribute('role','status');estado.textContent='Consultando permisos y comprobante…';
+  const volver=document.createElement('a');const url=new URL(location.href);for(const k of ['comprobanteCaja','responsableCaja','destinoCaja','claseCaja'])url.searchParams.delete(k);volver.href=url.href;volver.textContent='Volver a Coordinación General';
+  visor.append(encabezado,volver,estado);portal.before(visor);let objeto='';
+  limpiarVisorAuditoria=()=>{if(objeto)URL.revokeObjectURL(objeto);visor.remove();};
+  $('estado').textContent='';
+  if(!valido(movimientoId)||!valido(responsable)||destino.length>150){estado.textContent='El enlace del comprobante no es válido.';return true;}
+  try{
+    const token=await usuario.getIdToken();
+    async function consultar(vista){
+      const response=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({action:'generalCajaComprobante',data:{movimientoId,destino,clase},requestId:crypto.randomUUID(),...(vista?{vistaCoordinadorId:vista}:{})})});
+      const result=await response.json().catch(()=>({}));return {response,result};
+    }
+    // Primero intenta con la identidad propia. Si corresponde a otra persona, el backend vuelve a validar "Ver como".
+    let {response,result}=await consultar('');
+    if(!response.ok && [403,404].includes(response.status) && responsable){({response,result}=await consultar(responsable));}
+    if(request!==generation||usuario!==account)return true;
+    if(!response.ok||!result.ok||!result.base64)throw new Error(result.error||'No tienes acceso al comprobante o ya no está disponible.');
+    if(!['application/pdf','image/jpeg','image/png'].includes(result.mime))throw new Error('Formato de comprobante no admitido.');
+    const bytes=Uint8Array.from(atob(result.base64),c=>c.charCodeAt(0));objeto=URL.createObjectURL(new Blob([bytes],{type:result.mime}));
+    estado.textContent=result.nombre||'Comprobante disponible';
+    const descarga=document.createElement('a');descarga.href=objeto;descarga.download=result.nombre||'comprobante';descarga.textContent='Descargar comprobante';descarga.style.cssText='display:block;margin:.8rem 0;font-weight:600';visor.append(descarga);
+    const abrir=document.createElement('a');abrir.href=objeto;abrir.target='_blank';abrir.rel='noopener';abrir.textContent='Abrir en nueva pestaña';visor.append(abrir);
+    if(result.mime.startsWith('image/')){const img=document.createElement('img');img.alt=result.nombre||'Comprobante';img.src=objeto;img.style.cssText='display:block;max-width:100%;height:auto;margin:1rem auto';visor.append(img);}
+    else{const iframe=document.createElement('iframe');iframe.title='Comprobante PDF';iframe.src=objeto;iframe.style.cssText='width:100%;height:70vh;border:1px solid #ddd;margin:1rem 0';visor.append(iframe);}
+  }catch(e){if(request===generation&&usuario===account)estado.textContent=e.message||'No se pudo abrir el comprobante.';}
+  return true;
+}
+
+
 onAuthStateChanged(auth, async user => {
+  limpiarVisorAuditoria();
   const request = nuevaVista();
   $('portal').hidden = true;
   $('resultado').replaceChildren();
@@ -1509,6 +1552,7 @@ onAuthStateChanged(auth, async user => {
     $('estado').textContent = 'Inicia sesión para entrar a Coordinación General.';
     return;
   }
+  if (await verComprobanteAuditoria(user,request)) return;
   $('estado').textContent = 'Consultando asignaciones…';
   try {
     const permisos = await api('generalStaffPerfiles');
