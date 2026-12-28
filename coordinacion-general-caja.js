@@ -78,6 +78,130 @@ function descargar(datos) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// La exportación se construye en el navegador a partir de la consulta autorizada del servidor.
+let promesaExcelAuditoria;
+function cargarExcelAuditoria(){
+  if(window.XLSX)return Promise.resolve(window.XLSX);
+  if(!promesaExcelAuditoria)promesaExcelAuditoria=new Promise((resolve,reject)=>{
+    const script=nodo('script');script.src='https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.onload=()=>window.XLSX?resolve(window.XLSX):reject(new Error('No se pudo cargar Excel.'));
+    script.onerror=()=>reject(new Error('No se pudo cargar la librería Excel. Revisa tu conexión.'));
+    document.head.append(script);
+  }).catch(e=>{promesaExcelAuditoria=null;throw e});
+  return promesaExcelAuditoria;
+}
+
+function enlaceComprobanteAuditoria(a,destino,id,clase='proveedor'){
+  const url=new URL(window.location.href);url.search='';url.hash='';
+  url.searchParams.set('comprobanteCaja',id);
+  url.searchParams.set('responsableCaja',a.id);
+  url.searchParams.set('destinoCaja',destino||'');
+  url.searchParams.set('claseCaja',clase);
+  return url.href;
+}
+
+function exportarAuditoriaCaja(XLSX,a,destinoActual){
+  const libro=XLSX.utils.book_new();
+  const valor=v=>v==null?'':typeof v==='boolean'?(v?'Sí':'No'):v;
+  const fechaCadena=String(a.generadoEn||'').slice(0,10);
+  const orden=(x,y)=>String(x||'').localeCompare(String(y||''),'es',{sensitivity:'base'});
+  const numerico=(ws,r,c,m)=>{const addr=XLSX.utils.encode_cell({r,c});if(ws[addr]?.t==='n')ws[addr].z=m==='CLP'?'#,##0;(#,##0);0':'#,##0.00;(#,##0.00);0.00';};
+  const links=[];
+  const ponerLink=(rows,c,m,clase,autorizado)=>{const i=rows.length-1;if(autorizado&&m)links.push({r:i,c,id:m,clase});};
+  const construir=(nombre,rows,widths,enlaces=[],filtro=null)=>{
+    const ws=XLSX.utils.aoa_to_sheet(rows.map(r=>r.map(valor)));
+    ws['!cols']=widths.map(wch=>({wch}));
+    for(const l of enlaces){const addr=XLSX.utils.encode_cell({r:l.r,c:l.c});ws[addr]={t:'s',v:'Ver comprobante',l:{Target:enlaceComprobanteAuditoria(a,destinoActual,l.id,l.clase),Tooltip:'Abrir comprobante en Coordinación General'}};}
+    if(filtro&&filtro.fin>=filtro.inicio)ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:filtro.inicio,c:0},e:{r:filtro.fin,c:widths.length-1}})};
+    XLSX.utils.book_append_sheet(libro,ws,nombre);return ws;
+  };
+  const filtros=[a.filtros.destino==='todos'?'Todos los destinos':a.filtros.destino,a.filtros.desde||'Inicio',a.filtros.hasta||'Sin límite final'].join(' / ');
+  const principal=[['PAGOS A PROVEEDORES'],['Responsable de Caja',a.nombre],['Período / destino del detalle',filtros],['Generado',fechaCadena],['El saldo de Caja es global; los pagos listados respetan el filtro. Los abonos se suman en su propia moneda.'],[],['Moneda','Ingresos de Caja','Egresos de Caja','Saldo sistema','Saldo calculado','Diferencia contable','Ajuste propuesto (+/-)','Efectivo real','Diferencia por justificar']];
+  const rowSaldo=principal.length;
+  for(const r of a.cuadratura)principal.push([r.moneda,r.ingresos,r.egresos,r.sistema,r.calculado,r.diferencia,'','','']);
+  principal.push([],['PAGOS EJECUTADOS POR PROVEEDOR'],['El abono central tiene prioridad. Si no está registrado, el monto del abono queda vacío. Un pago delegado no vuelve a descontarse de la caja de quien entregó.'],['Proveedor','Destino','Fecha del pago','Asunto','Grupo asociado','Responsable de caja','Pagado por','Moneda abono','Abono registrado','Moneda desembolso','Desembolso ejecutor','Cruce Caja / Abono','Comprobante','Comprobante bancario','Observaciones / pago faltante']);
+  const startPay=principal.length;
+  const pagos=a.cruce.slice().sort((x,y)=>orden(x.proveedor,y.proveedor)||orden(x.monedaAbono||x.monedaProveedor,y.monedaAbono||y.monedaProveedor)||orden(x.fecha,y.fecha)||orden(x.movimientoId,y.movimientoId));
+  const abonosContados=new Set(),subtotales=[];let clave=null,primero=0,prov='',mon='';
+  function subtotal(){if(clave===null)return;const last=principal.length;principal.push(['SUBTOTAL '+prov+' ('+(mon||'sin moneda')+')','','','','','','',mon,'','','','','','','']);subtotales.push({r:principal.length-1,primero:primero+1,ultimo:last});principal.push([]);}
+  for(const p of pagos){
+    const grupo=(p.proveedor||'Proveedor sin nombre').trim(),moneda=p.monedaAbono||p.monedaProveedor||'';const k=grupo.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase()+'\u0000'+moneda;
+    if(k!==clave){subtotal();clave=k;primero=principal.length;prov=grupo;mon=moneda;}
+    let abono=p.montoAbono,nota=p.estado||'Sin validación';
+    if(!p.abonoId||String(p.estadoAbono||'').toUpperCase()==='ARCHIVADO'){abono=null;nota+=' / Abono sin efecto en subtotal';}
+    else if(abonosContados.has(p.abonoId)){abono=null;nota+=' / Abono ya contado';}
+    else abonosContados.add(p.abonoId);
+    principal.push([grupo,p.destino,p.fecha,p.concepto,p.grupo,p.responsable||a.nombre,p.ejecutor,moneda,abono,p.moneda,p.caja,nota,p.comprobante?'Ver comprobante':'Sin comprobante',p.comprobanteBancario?'Ver comprobante':'','']);
+    ponerLink(principal,12,p.movimientoId,'proveedor',p.comprobante);ponerLink(principal,13,p.movimientoId,'bancario',p.comprobanteBancario);
+  }
+  subtotal();
+  if(!pagos.length)principal.push(['No hay pagos ejecutados en el filtro.']);
+  principal.push(['Anotar aquí pagos que realmente se realizaron y aún no están registrados (no modifica Firestore).'],['Proveedor','Destino','Fecha','Asunto','Grupo','Responsable','Pagado por','Moneda','Monto pagado','Moneda salida','Salida real','Revisar comprobante','', '','Observación']);
+  for(let i=0;i<8;i++)principal.push(Array(15).fill(''));
+  const principalWs=construir('Pagos proveedores',principal,[38,18,15,49,22,27,27,15,18,18,20,46,22,24,45],links);
+  for(let i=0;i<a.cuadratura.length;i++){const r=rowSaldo+i,excel=r+1;principalWs[XLSX.utils.encode_cell({r,c:8})]={t:'str',f:'IF(H'+excel+'="","",D'+excel+'+G'+excel+'-H'+excel+')',v:''};for(let c=1;c<=8;c++)numerico(principalWs,r,c,a.cuadratura[i].moneda);}
+  for(const s of subtotales){const addr=XLSX.utils.encode_cell({r:s.r,c:8});const cache=principal.slice(s.primero-1,s.ultimo).reduce((v,r)=>v+(typeof r[8]==='number'?r[8]:0),0);principalWs[addr]={t:'n',v:cache,f:'SUM(I'+s.primero+':I'+s.ultimo+')',z:'#,##0.00'};}
+  for(let r=startPay;r<principal.length;r++){numerico(principalWs,r,8,principal[r][7]);numerico(principalWs,r,10,principal[r][9]);}
+
+  // Solo entradas reales de la caja, inclusive la moneda recibida en un cambio.
+  const ingresos=[['DINERO RECIBIDO'],['Responsable de Caja',a.nombre],['Período / destino del detalle',filtros],['Complete Monto real con el efectivo efectivamente recibido. La diferencia se calcula solo si se ingresa el monto real.'],[],['Fecha','Destino','Concepto','Tipo','Entregado por','Moneda','Monto registrado','Monto real (verificar)','Diferencia real menos registrado','Comprobante','Observación']];
+  const enlacesIngresos=[],iniIng=ingresos.length;
+  for(const m of a.detalle.slice().sort((x,y)=>orden(x.fecha,y.fecha)||orden(x.id,y.id))){
+    const add=(moneda,monto,tipo)=>{ingresos.push([m.fecha,m.destino,m.concepto,tipo,m.emisor||'',moneda,monto,'','',m.comprobante?'Ver comprobante':'Sin comprobante','']);if(m.comprobante)enlacesIngresos.push({r:ingresos.length-1,c:9,id:m.id,clase:'proveedor'});};
+    if(m.ingreso>0)add(m.moneda,m.ingreso,m.tipo);
+    if(m.ingresoCambio>0)add(m.entradaMoneda,m.ingresoCambio,'Cambio recibido');
+  }
+  const finIng=ingresos.length-1;
+  ingresos.push([],['Totales de ingresos del filtro por moneda'],['Moneda','Monto registrado','Monto real (si todos verificados)','Diferencia']);
+  for(const r of a.cuadratura){const matching=ingresos.slice(iniIng,finIng+1).map((x,i)=>({x,idx:iniIng+i+1})).filter(e=>e.x[5]===r.moneda);ingresos.push([r.moneda,matching.reduce((s,e)=>s+e.x[6],0),'','']);}
+  const ingresosWs=construir('Ingresos',ingresos,[15,18,50,21,30,14,20,23,24,24,46],enlacesIngresos,{inicio:iniIng-1,fin:finIng});
+  for(let r=iniIng;r<=finIng;r++){const fila=r+1;ingresosWs['I'+fila]={t:'str',v:'',f:'IF(H'+fila+'="","",H'+fila+'-G'+fila+')'};for(const c of [6,7,8])numerico(ingresosWs,r,c,ingresos[r][5]);}
+  for(let i=0;i<a.cuadratura.length;i++){const r=ingresos.length-a.cuadratura.length+i,row=r+1,moneda=a.cuadratura[i].moneda;const refs=ingresos.slice(iniIng,finIng+1).filter(v=>v[5]===moneda);if(refs.length){const f='F'+(iniIng+1)+':F'+(finIng+1),h='H'+(iniIng+1)+':H'+(finIng+1);ingresosWs['C'+row]={t:'str',v:'',f:'IF(SUMPRODUCT(('+f+'=A'+row+')*ISNUMBER('+h+'))='+refs.length+',SUMIF('+f+',A'+row+','+h+'),"")'};ingresosWs['D'+row]={t:'str',v:'',f:'IF(C'+row+'="","",C'+row+'-B'+row+')'};}else{ingresosWs['C'+row]={t:'n',v:0};ingresosWs['D'+row]={t:'n',v:0};}}
+
+  const porMov=new Map(a.cruce.map(p=>[p.movimientoId,p]));const detalle=[['DETALLE TOTAL DE MOVIMIENTOS'],['Responsable de Caja',a.nombre],['Período / destino del detalle',filtros],['Incluye pagos iniciados, archivados y otros registros sin efecto en el saldo. Los pagos delegados no se descuentan dos veces.'],[],['Fecha','Destino','Tipo','Proveedor','Concepto','Grupo','Fondo','Emisor','Receptor','Moneda','Monto','Efecto','Ingreso Caja','Egreso Caja','Moneda cambio','Ingreso por cambio','Moneda abono','Abono','Estado cruce','Comprobante','Comprobante bancario','ID movimiento','ID pago','ID abono','Observación']];
+  const enlacesDetalle=[],startDetalle=detalle.length;
+  for(const m of a.detalle.slice().sort((x,y)=>orden(x.fecha,y.fecha)||orden(x.id,y.id))){const c=porMov.get(m.id);detalle.push([m.fecha,m.destino,m.tipo,m.proveedor||c?.proveedor,m.concepto,m.grupo||c?.grupo,m.fondo,m.emisor,m.receptor,m.moneda,m.monto,m.efecto,m.ingreso,m.egreso,m.entradaMoneda,m.ingresoCambio,c?.monedaAbono,c?.montoAbono,c?.estado||'',m.comprobante?'Ver comprobante':'',m.comprobanteBancario?'Ver comprobante':'',m.id,m.pagoId,m.abonoId,'']);const r=detalle.length-1;if(m.comprobante)enlacesDetalle.push({r,c:19,id:m.id,clase:'proveedor'});if(m.comprobanteBancario)enlacesDetalle.push({r,c:20,id:m.id,clase:'bancario'});}
+  const finDetalle=detalle.length-1;
+  function bloque(t,campos,datos){detalle.push([], [t], campos.map(x=>x[0]));for(const x of datos)detalle.push(campos.map(c=>valor(x[c[1]])));}
+  bloque('PAGOS PENDIENTES (no son pagos ejecutados)',[['Fecha','fecha'],['Destino','destino'],['Concepto','concepto'],['Moneda','moneda'],['Monto','monto'],['Responsable','responsable'],['ID pago','id']],a.pendientes);
+  bloque('CAMBIOS DE MONEDA',[['Fecha','fecha'],['Destino','destino'],['Concepto','concepto'],['Moneda salida','moneda'],['Monto salida','monto'],['Moneda recibida','monedaRecibida'],['Monto recibido','montoRecibido'],['Tasa','tasa'],['Posible duplicado','duplicado'],['ID movimiento','id']],a.cambios);
+  bloque('ENTREGAS Y DEVOLUCIONES',[['Fecha','fecha'],['Destino','destino'],['Concepto','concepto'],['Tipo','tipo'],['Moneda','moneda'],['Entregado','entregado'],['Pagado','pagado'],['Devuelto','devuelto'],['Pendiente','pendiente'],['Emisor','emisor'],['Receptor','receptor'],['Estado','estado'],['ID movimiento','id']],a.entregas);
+  bloque('HISTORIAL DE CORRECCIONES',[['Fecha','fecha'],['Concepto','concepto'],['Moneda','moneda'],['Monto actual','monto'],['Archivado','archivado'],['Acción','accion'],['Antes','antes'],['Después','despues'],['Motivo','motivo'],['ID movimiento','id']],a.historial);
+  bloque('ABONOS RELACIONADOS SIN CAJA ACTIVA (global; revisar, no sumar)',[['Fecha','fecha'],['Destino','destino'],['Proveedor','proveedor'],['Moneda','moneda'],['Monto','monto'],['Estado','estado'],['ID abono','id'],['ID movimiento','movimientoId']],a.abonosSinCaja);
+  bloque('ALERTAS DEL CRUCE (global)',[['Tipo','tipo'],['Concepto','concepto'],['Referencia','ref'],['Descripción','descripcion']],a.alertas);
+  bloque('CUADRATURA POR DESTINO (histórico, neto no equivale a saldo separado)',[['Destino','destino'],['Moneda','moneda'],['Ingresos','ingresos'],['Egresos','egresos'],['Neto','neto']],a.destinos);
+  bloque('FONDOS DE CAJA (saldo actual)',[['Fondo','fondo'],['Moneda','moneda'],['Saldo','saldo']],a.fondos);
+  detalle.push([],['Alcance',a.alcance]);
+  construir('Detalle total',detalle,[15,18,22,36,50,20,21,28,28,13,18,16,18,18,16,19,15,18,45,23,24,42,42,42,42],enlacesDetalle,{inicio:startDetalle-1,fin:finDetalle});
+  libro.Workbook={...(libro.Workbook||{}),CalcPr:{fullCalcOnLoad:true}};
+  const nombre=String(a.nombre||'Caja').replace(/[^\p{L}\p{N}]+/gu,'-').slice(0,80);
+  XLSX.writeFile(libro,'Auditoria-caja-'+nombre+'-'+fechaCadena+'.xlsx',{bookType:'xlsx'});
+}
+
+function abrirAuditoriaCaja({api,destino,caja,vigente,vistaCaja,destinosHistoricos}){
+  if(!vigente())return;
+  const dialogo=nodo('dialog');dialogo.style.cssText='border:1px solid #ddd8e8;border-radius:14px;padding:1.1rem;width:min(94vw,650px);max-height:86vh;overflow:auto;box-sizing:border-box;background:#fff;color:#25264a';
+  const cabecera=nodo('div');cabecera.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:.75rem';
+  const cerrar=boton('Cerrar',()=>dialogo.close());cabecera.append(nodo('h3','Auditoría de Caja'),cerrar);
+  const nota=nodo('p','Consulta automática de Caja, Pagos y Abonos de la persona mostrada. El saldo global se reconstruye con todo su historial, aunque filtres el detalle. No se modifica dinero.');nota.style.fontSize='.9rem';
+  const fDestino=select([['todos','Todos los destinos'],...destinosHistoricos.map(d=>[d,d]),['sin-destino','Sin destino asignado']]);
+  const desde=input('date'),hasta=input('date');const filtros=nodo('div');filtros.style.cssText='display:grid;gap:.5rem;margin:.6rem 0';filtros.append(campo('Destino del detalle',fDestino),campo('Desde (opcional)',desde),campo('Hasta (opcional)',hasta));
+  const estado=nodo('p');estado.setAttribute('role','status');const resultado=nodo('div');const generar=boton('Consultar y descargar Excel',async()=>{
+    if(desde.value&&hasta.value&&desde.value>hasta.value){estado.textContent='La fecha inicial debe ser anterior o igual a la final.';return;}
+    generar.disabled=true;estado.textContent='Cruzando registros en Firestore…';resultado.replaceChildren();
+    try{const [XLSX,a]=await Promise.all([cargarExcelAuditoria(),api('generalCajaAuditoria',{destino,filtroDestino:fDestino.value,desde:desde.value,hasta:hasta.value})]);
+      if(!vigente()||!dialogo.open)return;estado.textContent='Auditoría generada.';
+      resultado.append(nodo('h4',a.nombre));for(const r of a.cuadratura){const p=nodo('p',r.moneda+': saldo sistema '+importeCaja(r.sistema,r.moneda)+' · diferencia '+importeCaja(r.diferencia,r.moneda));p.style.margin='.35rem 0';resultado.append(p);}
+      resultado.append(nodo('p','Alertas globales: '+a.alertas.length+' · Pagos cruzados en el filtro: '+a.cruce.length));
+      exportarAuditoriaCaja(XLSX,a,destino);estado.textContent='Excel generado. Los datos de Caja no fueron modificados.';
+    }catch(e){if(vigente()&&dialogo.open)estado.textContent=e.message||'No fue posible generar la auditoría.';}finally{generar.disabled=false;}
+  });
+  generar.style.cssText='width:100%;min-height:44px;background:#25264a;color:#fff;border-radius:8px;border:0;font-weight:600';
+  dialogo.append(cabecera,nota,filtros,generar,estado,resultado);vistaCaja.append(dialogo);
+  dialogo.addEventListener('close',()=>dialogo.remove(),{once:true});dialogo.showModal();
+}
+
+
 export async function mostrarCaja({ api, destino = '', panel, vigente = () => true, soloPersonal = false, fondosVisibles, filtrosCaja }) {
   panel.textContent = 'Cargando Caja…';
   let catalogo;
@@ -538,6 +662,11 @@ export async function mostrarCaja({ api, destino = '', panel, vigente = () => tr
       secundarias.append(boton('Preparar gasto',()=>abrir('gasto')));
     }
     if (secundarias.childNodes.length) acciones.append(secundarias);
+    if (!soloPersonal && caja.id && (caja.general || caja.admin)) {
+      const auditoria = boton('Auditoría de Caja · Excel',()=>abrirAuditoriaCaja({api,destino,caja,vigente,vistaCaja,destinosHistoricos}));
+      auditoria.style.cssText = 'width:100%;background:#edf2fa;color:#25264a;border:1px solid #aab7d3;border-radius:8px;min-height:44px;font-weight:600';
+      acciones.append(auditoria);
+    }
 
     const iniciados = new Map(caja.movimientos
       .filter(mov => mov.tipo === 'pago_iniciado' && mov.pagoId && !mov.archivado)
