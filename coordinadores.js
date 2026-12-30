@@ -520,10 +520,10 @@ async function preparePrintForGroup(g){
   }
 
   // ===== Sección: FINANZAS — SOLO ABONOS =====
-  let htmlAbonos = `<h2>FINANZAS — ABONOS</h2>`;
+  let htmlAbonos = `<h2>FINANZAS — ABONOS EFECTUADOS</h2>`;
   try{
     let abonos = [];
-    if (typeof loadAbonos === 'function') abonos = await loadAbonos(g.id) || [];
+    if (typeof loadAbonos === 'function') abonos = (await loadAbonos(g.id) || []).filter(abonoEfectuadoPortal);
     if (abonos.length){
       abonos.sort((a,b)=> {
         const da = new Date(a.fecha || a.ts?.seconds*1000 || 0).getTime();
@@ -13830,7 +13830,7 @@ async function crearSnapshotFinanzas(grupo, ctx){
       saldos: ctx.saldos || {}
     },
     cierrePrevio: ctx.sumPrev || {},
-    abonos: (ctx.abonos || []).map(a => ({
+    abonos: (ctx.abonos || []).filter(abonoEfectuadoPortal).map(a => ({
       id: a.id || null,
       asunto: a.asunto || '',
       moneda: String(a.moneda || 'CLP').toUpperCase(),
@@ -13838,7 +13838,9 @@ async function crearSnapshotFinanzas(grupo, ctx){
       medio: a.medio || '',
       fecha: a.fecha || null,
       autoCalc: !!a.autoCalc,
-      locked: !!a.locked
+      locked: !!a.locked,
+      estado: a.estado || '',
+      confirmado: true
     })),
     gastosAprobados: (ctx.gastosAprob || []).map(x => ({
       id: x.id || null,
@@ -14306,13 +14308,19 @@ function totalesPorMoneda(items){
 }
 
 
+// Misma regla que control-coordinadores-rendicion.js.
+// autoCalc indica el origen del importe, no si fue confirmado.
+function abonoEfectuadoPortal(abono) {
+  const estado = String(abono?.estado || '').trim().toUpperCase();
+  if (!abono || ['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(estado)) return false;
+  // Los movimientos de solo consulta vienen de ficha.abonos del backend.
+  // No inferir confirmación de un documento local solo por ser manual.
+  return abono.locked === true || estado === 'FINALIZADO' ||
+    (abono.soloConsulta === true && abono.confirmado === true && abono.locked !== false);
+}
+
 function totalesAbonosRecibidos(abonos) {
-  const abonosRecibidos = abonos.filter(abono => {
-    const estado = String(abono.estado || '').trim().toUpperCase();
-    return !['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(estado) &&
-      (abono.autoCalc !== true || abono.locked === true || estado === 'FINALIZADO');
-  });
-  return totalesPorMoneda(abonosRecibidos);
+  return totalesPorMoneda((abonos || []).filter(abonoEfectuadoPortal));
 }
 
 function requiereConversionGasto(gasto) {
@@ -14400,7 +14408,7 @@ async function renderFinanzas(g, pane){
   resum.innerHTML = `
     <h4>RESUMEN FINANZAS</h4>
     <div class="grid-mini">
-      <div class="lab">ABONOS</div>
+      <div class="lab">ABONOS EFECTUADOS</div>
       <div>
         CLP ${fmtCL(totAb.CLP||0)} · USD ${fmtCL(totAb.USD||0)}
       </div>
@@ -14438,9 +14446,34 @@ async function renderFinanzas(g, pane){
       return;
     }
 
+    const contabilizados = items.filter(abonoEfectuadoPortal);
+    const noContabilizados = items.filter(a => !abonoEfectuadoPortal(a));
+    const contEfectuados = document.createElement('div');
+    contEfectuados.style.cssText = 'display:grid;gap:.4rem';
+    cont.appendChild(contEfectuados);
+    if (!contabilizados.length) {
+      contEfectuados.innerHTML = '<div class="muted">SIN ABONOS EFECTUADOS.</div>';
+    }
+    let contPendientes;
+    if (noContabilizados.length) {
+      const plegable = document.createElement('details');
+      const resumen = document.createElement('summary');
+      resumen.textContent = 'ABONOS NO CONTABILIZADOS (' + noContabilizados.length + ')';
+      resumen.style.cursor = 'pointer';
+      contPendientes = document.createElement('div');
+      contPendientes.style.cssText = 'display:grid;gap:.4rem;margin-top:.4rem';
+      plegable.append(resumen, contPendientes);
+      cont.appendChild(plegable);
+    }
+
     items.forEach(a=>{
       const card = document.createElement('div');
       card.className = 'card';
+      const efectuado = abonoEfectuadoPortal(a);
+      const estadoOrigen = String(a.estado || '').trim().toUpperCase();
+      const estadoVisible = efectuado ? 'EFECTUADO' :
+        (['ANULADO','CANCELADO','ELIMINADO','RECHAZADO'].includes(estadoOrigen)
+          ? estadoOrigen : 'SIN CONFIRMAR EN ORIGEN');
       const editable = state.is && !a.soloConsulta;
       const nombreCoord = state.coordinadores.find(c => c.id === a.coordinadorId)?.nombre ||
         a.coordinadorId || 'Pendiente de asignación';
@@ -14451,7 +14484,8 @@ async function renderFinanzas(g, pane){
             <strong>${escapeHTMLServicio(String(a.asunto || a.detalle || a.concepto || 'Abono'))}</strong>
           </div>
         </div>
-        ${vistaTodos ? `<div class="meta">RECIBIÓ: ${escapeHTMLServicio(nombreCoord)}</div>` : ''}
+        <div class="meta"><strong>${estadoVisible}</strong></div>
+        ${vistaTodos ? `<div class="meta">${efectuado ? 'RECIBIÓ' : 'DESTINATARIO'}: ${escapeHTMLServicio(nombreCoord)}</div>` : ''}
         <div class="meta">
           FECHA: ${dmy(a.fecha||'')}
         </div>
@@ -14493,7 +14527,7 @@ async function renderFinanzas(g, pane){
         };
       }
 
-      cont.appendChild(card);
+      (efectuado ? contEfectuados : contPendientes).appendChild(card);
     });
   };
 
